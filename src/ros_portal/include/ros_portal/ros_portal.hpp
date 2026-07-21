@@ -325,6 +325,9 @@ private:
   int ros_threads_{0};
   //! @brief Whether ROS topic statistics are enabled for every outbound topic.
   bool enable_all_ros_topic_stats_{false};
+  //! @brief When true, forward the typed latency probe topic and stamp T1-T4
+  //! into each LatencyTimestamps message (see the 'measure_latency' config key).
+  bool measure_latency_{false};
   //! @brief Tracks whether ROS Portal initialization has completed.
   std::atomic_bool initialized_;
   //! @brief Serializes explicit shutdown with the destructor fallback.

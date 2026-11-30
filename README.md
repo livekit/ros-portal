@@ -117,3 +117,6 @@ this one:
   teleoperation for the Waveshare Cobra Flex rover.
 - [`waver_ros`](https://github.com/livekit-examples/waver_ros): teleoperation and
   autonomous navigation for the 4-wheeled Waveshare WAVE ROVER on a Raspberry Pi.
+
+<!--BEGIN_REPO_NAV-->
+<!--END_REPO_NAV-->

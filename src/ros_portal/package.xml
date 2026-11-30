@@ -28,6 +28,7 @@
   <depend>ament_index_cpp</depend>
   <depend>diagnostic_msgs</depend>
   <depend>diagnostic_updater</depend>
+  <depend>foxglove_msgs</depend>
   <depend>geometry_msgs</depend>
   <depend>libturbojpeg</depend>
   <depend>nlohmann-json-dev</depend>
@@ -45,6 +46,7 @@
   <depend>std_msgs</depend>
   <depend>yaml_cpp_vendor</depend>
 
+  <build_depend>libopus-dev</build_depend>
   <build_depend>libssl-dev</build_depend>
   <build_depend>libgstreamer1.0-dev</build_depend>
   <build_depend>libgstreamer-plugins-base1.0-dev</build_depend>

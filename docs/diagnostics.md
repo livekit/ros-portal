@@ -185,7 +185,7 @@ Reports outbound and inbound track inventory and cumulative forwarding failures,
 and raises an error when an outbound LiveKit writer is still pending or an
 inbound reader thread has stopped.
 
-**Source:** Outbound ROS subscriptions and LiveKit tracks, inbound DataTrack and VideoTrack readers, and forwarding outcomes
+**Source:** Outbound ROS subscriptions and LiveKit tracks, inbound data, video, and audio readers, and forwarding outcomes
 
 ### Status Levels
 
@@ -193,12 +193,21 @@ inbound reader thread has stopped.
 |---|---|---|
 | `OK` | `Topic forwarding healthy` | All currently tracked forwarding paths are available and no failures have been observed. |
 | `WARN` | `Topic forwarding failures or drops detected` | At least one cumulative forwarding failure, rejection, or drop counter is nonzero. |
-| `ERROR` | `One or more forwarding paths are unavailable` | An outbound data track is pending its writer, or an active inbound data or video track's reader thread has stopped. |
+| `ERROR` | `One or more forwarding paths are unavailable` | An outbound data track is pending its writer, or an active inbound data, video, or audio track's reader thread has stopped. |
 
 ### Key/Value Fields
 
 | Key | Value |
 |---|---|
+| `inbound.audio_tracks` | Number of admitted native audio tracks with ROS publishers. |
+| `inbound.audio_tracks_paused` | Number of admitted audio tracks with delivery paused for lack of ROS subscribers. |
+| `inbound.audio_readers_alive` | Number of admitted audio readers that are running. |
+| `inbound.audio_stream_failures` | Cumulative audio admission, demand, frame validation, Opus encoding, stream, and ROS publication errors. |
+| `outbound.audio_tracks` | Number of successfully published native audio tracks. |
+| `outbound.audio_rejected_frames` | Cumulative Foxglove audio chunks rejected for invalid samples, packet data, size, or format. |
+| `outbound.audio_queue_drops` | Cumulative outbound queue overflows that dropped older PCM. |
+| `outbound.audio_publish_failures` | Cumulative failures configuring, publishing, or unpublishing an outbound audio route. |
+| `outbound.audio_capture_failures` | Cumulative failures pushing PCM frames into a published LiveKit source. |
 | `inbound.data_tracks` | Number of inbound LiveKit data tracks being republished. |
 | `inbound.failures` | Cumulative inbound failures, aggregating tracks rejected because no ROS type could be resolved, because they matched no topic pattern, or because a ROS topic name could not be produced, plus failures publishing inbound frames on ROS, invalid inbound JSON frames, empty inbound CDR payloads, streams that ended with a terminal error, and inbound schema validation rejections. Also counts inbound video tracks whose ROS publisher, frame stream, or reader thread could not be created, and video frames that failed JPEG encoding or ROS publication. |
 | `inbound.video_stamp_fallbacks` | Cumulative inbound video frames stamped with the receiver's ROS clock because the sender attached no `user_timestamp_us` frame metadata. A nonzero value means that `header.stamp` on those frames is not on the sender's clock. Senders that are not ROS Portal, such as browsers, cause this. |
@@ -217,7 +226,7 @@ and schema rejections additionally log both the remote and local schema SHA-256
 hashes.
 
 The counts of outbound tracks awaiting a LiveKit writer or video sink and of
-running inbound reader threads are not published as fields. They only raise the
+running inbound data and video reader threads are not published as fields. They only raise the
 summary to the `ERROR` level described above.
 
 ## `latched_topic_forwarder`

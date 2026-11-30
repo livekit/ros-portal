@@ -137,6 +137,26 @@ TEST(ConfigMappingTest, IncomingVideoTopicsUseExactInboundNames) {
   EXPECT_EQ(video_topics.count("/map"), 0U);
 }
 
+TEST(ConfigMappingTest, AudioRoutesUseExactNamesAndPreserveDirectionAndIdentity) {
+  bc::TopicConfig receive = makeTopic("operator/mic", bc::Direction::In);
+  receive.preserve_id = true;
+  receive.audio = true;
+  bc::TopicConfig send = makeTopic("/robot/mic", bc::Direction::Out);
+  send.audio = true;
+  send.enable_ros_topic_stats = true;
+  const auto options = topicForwarderOptions({receive, send}, false, 1, 10, {}, testLogger());
+  EXPECT_TRUE(options.incoming_video_topics.empty());
+  EXPECT_TRUE(options.incoming_topic_patterns.empty());
+  EXPECT_TRUE(options.outgoing_topic_patterns.empty());
+  ASSERT_EQ(options.audio_routes.size(), 2U);
+  const auto& in = options.audio_routes.at("/operator/mic");
+  EXPECT_TRUE(in.inbound);
+  EXPECT_FALSE(in.outbound);
+  EXPECT_TRUE(in.preserve_id);
+  EXPECT_TRUE(options.audio_routes.at("/robot/mic").outbound);
+  EXPECT_TRUE(matchesAnyPattern("/robot/mic", options.ros_topic_stats_topic_patterns));
+}
+
 TEST(ConfigMappingTest, LatchedTopicsAreSplitOffFromDataTrackPatterns) {
   bc::TopicConfig latched = makeTopic("/tf_static", bc::Direction::Out);
   latched.latched = true;

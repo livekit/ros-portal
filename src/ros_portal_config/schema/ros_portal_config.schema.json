@@ -58,6 +58,9 @@
     "encoding": {
       "enum": ["ros2msg", "ros2idl", "jsonschema"]
     },
+    "audioOutput": {
+      "enum": ["raw", "opus"]
+    },
     "captureSourceType": {
       "enum": ["gstreamer", "pattern", "clock"]
     },
@@ -236,12 +239,48 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["topic", "direction"],
+      "allOf": [
+        {
+          "if": {
+            "required": ["audio"],
+            "properties": { "audio": { "const": true } }
+          },
+          "then": {
+            "properties": {
+              "topic": { "pattern": "^/?[a-zA-Z_][a-zA-Z0-9_]*(/[a-zA-Z_][a-zA-Z0-9_]*)*$" },
+              "latched": { "const": false },
+              "max_rate_hz": { "const": 0 }
+            },
+            "not": { "required": ["encoding"] }
+          }
+        },
+        {
+          "if": { "required": ["audio_output"] },
+          "then": {
+            "required": ["audio"],
+            "properties": {
+              "audio": { "const": true },
+              "direction": { "enum": ["in", "bidirectional"] }
+            }
+          }
+        }
+      ],
       "properties": {
         "topic": {
           "$ref": "#/$defs/nonemptyString"
         },
         "direction": {
           "$ref": "#/$defs/direction"
+        },
+        "audio": {
+          "description": "Route a literal Foxglove RawAudio or CompressedAudio topic as a native LiveKit AudioTrack.",
+          "type": "boolean",
+          "default": false
+        },
+        "audio_output": {
+          "description": "ROS output type on inbound audio routes. raw publishes Foxglove RawAudio PCM, opus publishes Foxglove CompressedAudio packets.",
+          "$ref": "#/$defs/audioOutput",
+          "default": "raw"
         },
         "preserve_id": {
           "description": "Inbound topics only. When true, the publishing participant's (sanitized) identity is prepended to the republished ROS topic name, e.g. /tf from participant robot-1 becomes /robot_1/tf. Prevents topic-name collisions when multiple participants publish the same topic. Ignored for outbound topics.",

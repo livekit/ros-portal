@@ -17,10 +17,13 @@
 #include <gtest/gtest.h>
 #include <livekit/livekit.h>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <exception>
+#include <foxglove_msgs/msg/raw_audio.hpp>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -36,6 +39,7 @@ namespace {
 
 using namespace std::chrono_literals;
 
+constexpr char kAudioTopic[] = "/fault_audio";
 constexpr char kEnableEnvironmentVariable[] = "ROS_PORTAL_RUN_CONNECTION_FAULT_TESTS";
 
 bool connectionFaultTestsEnabled() { return utils::environmentVariable(kEnableEnvironmentVariable) == "1"; }
@@ -167,7 +171,7 @@ protected:
 
   /// @brief Initialize the test by configuring a TCP fault proxy and connecting to a LiveKit server.
   /// @return True if the test was initialized successfully, false otherwise.
-  bool initializeThroughProxy() {
+  bool initializeThroughProxy(bool audio = false) {
     if (!configured()) {
       ADD_FAILURE() << "LIVEKIT_URL, LIVEKIT_TOKEN_A, and LIVEKIT_TOKEN_B must be set";
       return false;
@@ -192,7 +196,11 @@ protected:
     }
 
     setLiveKitUrl("ws://127.0.0.1:" + std::to_string(proxy_->listenPort()));
-    initializeRuntime(kBidirectionalTopic);
+    if (audio) {
+      initializeRuntime(kAudioTopic, kAudioTopic, "/fault_probe/a", "/fault_probe/b", false, false, "", "", true);
+    } else {
+      initializeRuntime(kBidirectionalTopic);
+    }
     return !HasFatalFailure() && rosPortalA() != nullptr;
   }
 };
@@ -235,6 +243,44 @@ TEST_F(ConnectionFaultE2E, ContinuesForwardingTopicsAfterReconnect) {
 
   EXPECT_TRUE(
       verifyDirection(publisherA(), robotBNode(), kBidirectionalTopic, kBidirectionalTopic, "message after reconnect"));
+}
+
+TEST_F(ConnectionFaultE2E, ContinuesForwardingAudioAfterReconnect) {
+  if (!connectionFaultTestsEnabled()) {
+    GTEST_SKIP() << "Set " << kEnableEnvironmentVariable << "=1 to run the isolated connection-fault test";
+  }
+  ASSERT_TRUE(initializeThroughProxy(true));
+  ConnectionDiagnosticObserver diagnostics(robotANode());
+
+  using AudioFrame = foxglove_msgs::msg::RawAudio;
+  std::atomic<unsigned> received{0};
+  auto subscription = robotBNode()->create_subscription<AudioFrame>(kAudioTopic, 10, [&](const AudioFrame& frame) {
+    if (frame.sample_rate == 48000 && frame.number_of_channels == 1 && frame.format == "pcm-s16" &&
+        !frame.data.empty()) {
+      ++received;
+    }
+  });
+  auto publisher = robotANode()->create_publisher<AudioFrame>(kAudioTopic, 10);
+  AudioFrame frame;
+  frame.sample_rate = 16000;
+  frame.number_of_channels = 1;
+  frame.format = "pcm-s16";
+  frame.data.resize(320U);
+  for (std::size_t i = 0; i < frame.data.size(); i += 2U) {
+    frame.data[i + 1U] = i < 160U ? 16U : 240U;
+  }
+  auto timer = robotANode()->create_wall_timer(10ms, [publisher, frame]() { publisher->publish(frame); });
+
+  ASSERT_TRUE(waitFor([&]() { return received.load() >= 20U; }, kMessageTimeout));
+  proxy_->pause();
+  proxy_->resetConnections();
+  ASSERT_TRUE(waitFor([&]() { return diagnostics.snapshot().state == "reconnecting"; }, 20s));
+  proxy_->resume();
+  ASSERT_TRUE(waitFor([&]() { return diagnostics.snapshot().state == "connected"; }, 30s));
+
+  const auto after_reconnect = received.load();
+  EXPECT_TRUE(waitFor([&]() { return received.load() >= after_reconnect + 20U; }, kMessageTimeout));
+  EXPECT_EQ(robotBNode()->count_publishers(kAudioTopic), 1U);
 }
 
 TEST_F(ConnectionFaultE2E, TopicListFailsDuringReconnect) {

@@ -41,6 +41,7 @@
 #include <utility>
 #include <vector>
 
+#include "audio_tracks.hpp"
 #include "ros_portal/introspection/introspection_utils.hpp"
 #include "ros_portal/utils/generic_subscription.hpp"
 #include "ros_portal/utils/image_conversion.hpp"
@@ -61,9 +62,9 @@ constexpr char kTopicForwarderDiagnosticTaskName[] = "topic_forwarder";
 /// @brief Decoded frames buffered per inbound video track. When encoding falls
 /// behind, the stream drops the oldest frame instead of growing the queue.
 constexpr std::size_t kInboundVideoStreamCapacity = 2U;
-/// @brief How often inbound video tracks are paused or resumed to match ROS
+/// @brief How often inbound media tracks are paused or resumed to match ROS
 /// subscribers. Bounds the extra delay before a new subscriber gets frames.
-constexpr std::chrono::milliseconds kInboundVideoDemandInterval{500};
+constexpr std::chrono::milliseconds kInboundMediaDemandInterval{500};
 /// @brief Hidden topic suffix of the writer that rmw_fastrtps on Lyrical adds
 /// for each typed publisher of a message with buffer fields.
 constexpr char kRmwCpuBufferTopicSuffix[] = "/_buf_cpu";
@@ -159,35 +160,45 @@ TopicForwarder::TopicForwarder(Options options, NodeInterfaces node_interfaces, 
   callback_group_ = node_interfaces_.node_base->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
   diagnostics_.add(kTopicForwarderDiagnosticTaskName,
                    [this](diagnostic_updater::DiagnosticStatusWrapper& status) { populateStatus(status); });
-  if (!options_.incoming_video_topics.empty()) {
-    video_demand_timer_ = rclcpp::create_wall_timer(
-        kInboundVideoDemandInterval, [this]() { updateInboundVideoDemand(); }, callback_group_,
-        node_interfaces_.node_base.get(), node_interfaces_.node_timers.get());
+  const bool inbound_audio = std::any_of(options_.audio_routes.begin(), options_.audio_routes.end(),
+                                         [](const auto& entry) { return entry.second.inbound; });
+  if (!options_.incoming_video_topics.empty() || inbound_audio) {
+    media_demand_timer_ = rclcpp::create_wall_timer(
+        kInboundMediaDemandInterval,
+        [this]() {
+          updateInboundVideoDemand();
+          updateInboundAudioDemand();
+        },
+        callback_group_, node_interfaces_.node_base.get(), node_interfaces_.node_timers.get());
   }
 }
 
 TopicForwarder::~TopicForwarder() {
   diagnostics_.remove(kTopicForwarderDiagnosticTaskName);
-  if (video_demand_timer_) {
-    video_demand_timer_->cancel();
+  if (media_demand_timer_) {
+    media_demand_timer_->cancel();
   }
   stopAllInboundDataTracks();
   stopAllInboundVideoTracks();
+  stopAudioTracks();
   const std::lock_guard<std::mutex> lock(outbound_topics_mutex_);
   subscriptions_.clear();
   data_topic_states_.clear();
   image_topic_states_.clear();
 }
 
-bool TopicForwarder::needsGraphDiscovery() const { return !options_.outgoing_topic_patterns.empty(); }
+bool TopicForwarder::needsGraphDiscovery() const {
+  return !options_.outgoing_topic_patterns.empty() ||
+         std::any_of(options_.audio_routes.begin(), options_.audio_routes.end(),
+                     [](const auto& entry) { return entry.second.outbound; });
+}
 
 void TopicForwarder::reconcileTopics(const TopicNamesAndTypes& topic_names_and_types) {
   const auto now = std::chrono::steady_clock::now();
   {
     const std::lock_guard<std::mutex> lock(outbound_topics_mutex_);
     for (auto& [topic_name, subscription] : subscriptions_) {
-      (void)topic_name;
-      if (!subscription.handle) {
+      if (!subscription.handle || outbound_audio_tracks_.count(topic_name) != 0U) {
         continue;
       }
       if (subscription.handle->get_publisher_count() == 0U) {
@@ -208,8 +219,11 @@ void TopicForwarder::reconcileTopics(const TopicNamesAndTypes& topic_names_and_t
       }
     }
 
-    if (!utils::matchesAnyPattern(topic_name, options_.outgoing_topic_patterns) ||
-        utils::isRmwBufferTopic(topic_name)) {
+    const auto audio = options_.audio_routes.find(topic_name);
+    const bool outbound = audio == options_.audio_routes.end()
+                              ? utils::matchesAnyPattern(topic_name, options_.outgoing_topic_patterns)
+                              : audio->second.outbound;
+    if (!outbound || utils::isRmwBufferTopic(topic_name)) {
       continue;
     }
 
@@ -224,16 +238,19 @@ void TopicForwarder::reconcileTopics(const TopicNamesAndTypes& topic_names_and_t
 }
 
 bool TopicForwarder::reapExpiredSubscriptions() {
+  refreshAudioPublishers();
   const auto now = std::chrono::steady_clock::now();
   bool removed = false;
-  const std::lock_guard<std::mutex> lock(outbound_topics_mutex_);
+  std::vector<std::shared_ptr<OutboundAudioTrack>> removed_audio;
+  std::unique_lock<std::mutex> lock(outbound_topics_mutex_);
   for (auto it = subscriptions_.begin(); it != subscriptions_.end();) {
     auto& subscription = it->second;
     if (!subscription.publishers_absent_since.has_value()) {
       ++it;
       continue;
     }
-    if (subscription.handle && subscription.handle->get_publisher_count() > 0U) {
+    if (outbound_audio_tracks_.count(it->first) == 0U && subscription.handle &&
+        subscription.handle->get_publisher_count() > 0U) {
       subscription.publishers_absent_since.reset();
       ++it;
       continue;
@@ -246,9 +263,16 @@ bool TopicForwarder::reapExpiredSubscriptions() {
     const auto topic_name = it->first;
     data_topic_states_.erase(topic_name);
     image_topic_states_.erase(topic_name);
+    if (auto audio = outbound_audio_tracks_.extract(topic_name); !audio.empty()) {
+      removed_audio.push_back(std::move(audio.mapped()));
+    }
     it = subscriptions_.erase(it);
     removed = true;
     RCLCPP_INFO(logger_, "Removed inactive subscription for '%s'", topic_name.c_str());
+  }
+  lock.unlock();
+  for (const auto& track : removed_audio) {
+    track->stop();
   }
   return removed;
 }
@@ -270,6 +294,17 @@ std::optional<std::chrono::steady_clock::time_point> TopicForwarder::nextExpiryD
 }
 
 void TopicForwarder::createSubscriber(const std::string& topic_name, const std::string& topic_type) {
+  if (options_.audio_routes.count(topic_name) != 0U) {
+    if (isAudioMessageType(topic_type)) {
+      createAudioSubscriber(topic_name, topic_type);
+    } else {
+      ++audio_publish_failures_;
+      RCLCPP_WARN_THROTTLE(logger_, *clock_, 5000,
+                           "Audio route '%s' requires Foxglove RawAudio or CompressedAudio, found %s",
+                           topic_name.c_str(), topic_type.c_str());
+    }
+    return;
+  }
   if (topic_type == kImageMsgType) {
     createImageSubscriber(topic_name);
   } else if (topic_type == kCompressedImageMsgType) {
@@ -624,6 +659,9 @@ void TopicForwarder::onDataTrackPublished(RemoteDataTrackDescriptor descriptor) 
     return;
   }
 
+  if (options_.audio_routes.count(*normalized_track_name) != 0U) {
+    return;
+  }
   if (!isIncomingTopicAllowed(*normalized_track_name)) {
     diagnostic_state_.inbound_failures.fetch_add(1, std::memory_order_relaxed);
     RCLCPP_WARN_THROTTLE(logger_, *clock_, 5000,
@@ -658,6 +696,9 @@ void TopicForwarder::onDataTrackPublished(RemoteDataTrackDescriptor descriptor) 
   const auto ros_topic_name = preserve_id
                                   ? utils::liveKitToRosTopicName(descriptor.publisher_identity, descriptor.track_name)
                                   : utils::liveKitToRosTopicName(descriptor.track_name);
+  if (ros_topic_name && isReservedAudioTopic(*ros_topic_name)) {
+    return;
+  }
   if (!ros_topic_name) {
     diagnostic_state_.inbound_failures.fetch_add(1, std::memory_order_relaxed);
     RCLCPP_WARN(logger_,
@@ -882,7 +923,7 @@ bool TopicForwarder::onVideoTrackSubscribed(const RemoteVideoTrackDescriptor& de
   }
 
   const auto ros_topic_name = resolveInboundVideoTopic(descriptor);
-  if (!ros_topic_name) {
+  if (!ros_topic_name || isReservedAudioTopic(*ros_topic_name)) {
     return false;
   }
 
@@ -970,12 +1011,115 @@ void TopicForwarder::onVideoTrackUnsubscribed(const std::string& sid) {
               track->options().ros_topic_name.c_str());
 }
 
+bool TopicForwarder::onAudioTrackSubscribed(const std::shared_ptr<livekit::Track>& track,
+                                            const std::string& publisher_identity,
+                                            const std::shared_ptr<livekit::RemoteTrackPublication>& publication) {
+  if (!track || track->sid().empty()) {
+    return false;
+  }
+  const auto name = utils::normalizeTrackTopicName(track->name());
+  if (!name) {
+    return false;
+  }
+  const auto route = options_.audio_routes.find(*name);
+  if (route == options_.audio_routes.end() || !route->second.inbound) {
+    return false;
+  }
+
+  try {
+    const auto topic = route->second.preserve_id ? utils::liveKitToRosTopicName(publisher_identity, *name)
+                                                 : utils::liveKitToRosTopicName(*name);
+    if (!topic) {
+      throw std::runtime_error("invalid ROS topic");
+    }
+    {
+      const std::lock_guard<std::mutex> lock(inbound_audio_mutex_);
+      if (inbound_audio_tracks_.count(track->sid()) != 0U) {
+        return true;
+      }
+      const auto already_admitted = [&topic](const auto& entry) { return entry.second->topic() == *topic; };
+      if (std::any_of(inbound_audio_tracks_.begin(), inbound_audio_tracks_.end(), already_admitted)) {
+        throw std::runtime_error("another audio track already owns " + *topic);
+      }
+    }
+    const bool output_opus = route->second.output_opus;
+    const char* output_type = output_opus ? kCompressedAudioMsgType : kRawAudioMsgType;
+    const auto topics = node_interfaces_.node_graph->get_topic_names_and_types();
+    if (const auto existing = topics.find(*topic);
+        existing != topics.end() && std::any_of(existing->second.begin(), existing->second.end(),
+                                                [output_type](const auto& type) { return type != output_type; })) {
+      throw std::runtime_error("incompatible ROS message type on " + *topic);
+    }
+    const auto qos = utils::matchesAnyPattern(*topic, options_.best_effort_qos_topic_patterns)
+                         ? rclcpp::QoS(rclcpp::SensorDataQoS())
+                         : rclcpp::QoS(10);
+    const auto buffer_topic = *topic + kRmwCpuBufferTopicSuffix;
+    const auto before = node_interfaces_.node_graph->get_publishers_info_by_topic(buffer_topic);
+    InboundAudioTrack::Publisher publisher;
+    if (output_opus) {
+      publisher = rclcpp::create_publisher<foxglove_msgs::msg::CompressedAudio>(
+          node_interfaces_.node_parameters, node_interfaces_.node_topics, *topic, qos);
+    } else {
+      publisher = rclcpp::create_publisher<foxglove_msgs::msg::RawAudio>(node_interfaces_.node_parameters,
+                                                                         node_interfaces_.node_topics, *topic, qos);
+    }
+    auto gids = newEndpointGids(before, node_interfaces_.node_graph->get_publishers_info_by_topic(buffer_topic));
+    const auto gid = std::visit([](const auto& output) { return output->get_gid(); }, publisher);
+    AudioWriterGid writer_gid{};
+    std::copy_n(gid.data, writer_gid.size(), writer_gid.begin());
+    gids.push_back(writer_gid);
+
+    livekit::AudioStream::Options stream_options;
+    stream_options.capacity = 10U;
+    auto stream = livekit::AudioStream::fromTrack(track, stream_options);
+    if (!stream) {
+      throw std::runtime_error("audio stream is unavailable");
+    }
+    auto has_consumer = [graph = node_interfaces_.node_graph, base = node_interfaces_.node_base, topic = *topic,
+                         output_type] {
+      const auto endpoints = graph->get_subscriptions_info_by_topic(topic);
+      return std::any_of(endpoints.begin(), endpoints.end(), [&](const auto& endpoint) {
+        // The Portal's own outbound subscription on a bidirectional route is
+        // an echo filter, not an audio consumer.
+        return endpoint.topic_type() == output_type &&
+               (endpoint.node_name() != base->get_name() || endpoint.node_namespace() != base->get_namespace());
+      });
+    };
+    auto reader = std::make_shared<InboundAudioTrack>(InboundAudioTrack::Route{*name, publisher_identity, *topic},
+                                                      std::move(publisher), std::move(gids), std::move(stream),
+                                                      publication, livekit_methods_.is_room_available,
+                                                      std::move(has_consumer), clock_, logger_, audio_stream_failures_);
+    {
+      const std::lock_guard<std::mutex> lock(inbound_audio_mutex_);
+      inbound_audio_tracks_.emplace(track->sid(), reader);
+    }
+    try {
+      reader->start();
+    } catch (...) {
+      const std::lock_guard<std::mutex> lock(inbound_audio_mutex_);
+      inbound_audio_tracks_.erase(track->sid());
+      throw;
+    }
+    RCLCPP_INFO(logger_, "Subscribed to LiveKit audio '%s' from '%s' on ROS topic '%s'", name->c_str(),
+                publisher_identity.c_str(), topic->c_str());
+    return true;
+  } catch (const std::exception& error) {
+    ++audio_stream_failures_;
+    RCLCPP_WARN(logger_, "Failed to receive LiveKit audio '%s' from '%s': %s", name->c_str(),
+                publisher_identity.c_str(), error.what());
+    return false;
+  }
+}
+
 bool TopicForwarder::isIncomingTopicAllowed(const std::string& topic_name) const {
   return utils::matchesAnyPattern(topic_name, options_.incoming_topic_patterns);
 }
 
 bool TopicForwarder::isInboundPublication(const rclcpp::MessageInfo& message_info) {
   const auto& publisher_gid = message_info.get_rmw_message_info().publisher_gid;
+  if (!options_.audio_routes.empty() && isInboundAudioPublication(publisher_gid)) {
+    return true;
+  }
   {
     const std::lock_guard<std::mutex> lock(inbound_data_track_states_mutex_);
     const bool from_data_track =
@@ -1248,10 +1392,13 @@ void TopicForwarder::populateStatus(diagnostic_updater::DiagnosticStatusWrapper&
 
   // Pending writers and stopped reader threads are not published as fields; they only
   // raise the summary to ERROR, which names the unavailable forwarding path.
-  const bool forwarding_unavailable = outbound_data_tracks_pending_writer > 0U ||
+  const bool audio_reader_unavailable = populateAudioStatus(status);
+  const bool forwarding_unavailable = audio_reader_unavailable || outbound_data_tracks_pending_writer > 0U ||
                                       inbound_reader_threads_alive < inbound_data_tracks ||
                                       inbound_video_readers_alive < inbound_video_tracks;
-  const bool failures_detected = outbound_failures > 0U || inbound_failures > 0U;
+  const bool failures_detected = outbound_failures > 0U || inbound_failures > 0U || audio_rejected_.load() > 0U ||
+                                 audio_dropped_.load() > 0U || audio_publish_failures_.load() > 0U ||
+                                 audio_capture_failures_.load() > 0U || audio_stream_failures_.load() > 0U;
 
   if (forwarding_unavailable) {
     status.summary(diagnostic_msgs::msg::DiagnosticStatus::ERROR, "One or more forwarding paths are unavailable");

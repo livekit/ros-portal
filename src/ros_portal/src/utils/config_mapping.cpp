@@ -71,7 +71,7 @@ std::unordered_map<std::string, TopicForwarder::IncomingVideoTopic> incomingVide
   for (const auto& topic_config : topics) {
     const bool inbound = topic_config.direction == ros_portal_config::Direction::In ||
                          topic_config.direction == ros_portal_config::Direction::Bidirectional;
-    if (!inbound || topic_config.latched) {
+    if (!inbound || topic_config.latched || topic_config.audio) {
       continue;
     }
     const auto normalized_topic_name = normalizeTrackTopicName(topic_config.topic);
@@ -93,7 +93,13 @@ std::vector<std::string> rosTopicStatsPatterns(const std::vector<ros_portal_conf
     const bool outbound = topic_config.direction == ros_portal_config::Direction::Out ||
                           topic_config.direction == ros_portal_config::Direction::Bidirectional;
     if (outbound && !topic_config.latched && (enable_all_ros_topic_stats || topic_config.enable_ros_topic_stats)) {
-      patterns.push_back(topic_config.topic);
+      if (topic_config.audio) {
+        if (const auto name = normalizeTrackTopicName(topic_config.topic)) {
+          patterns.push_back(*name);
+        }
+      } else {
+        patterns.push_back(topic_config.topic);
+      }
     }
   }
   return patterns;
@@ -110,6 +116,16 @@ TopicForwarder::Options topicForwarderOptions(const std::vector<ros_portal_confi
   options.outgoing_topic_patterns = compileAndLog(outgoingTopicPatterns(topics), logger);
   options.incoming_topic_patterns = compileAndLog(incomingTopicPatterns(topics), logger);
   options.incoming_video_topics = incomingVideoTopics(topics);
+  for (const auto& topic : topics) {
+    if (topic.audio) {
+      if (const auto name = normalizeTrackTopicName(topic.topic)) {
+        options.audio_routes.emplace(
+            *name, TopicForwarder::AudioRoute{topic.direction != ros_portal_config::Direction::Out,
+                                              topic.direction != ros_portal_config::Direction::In, topic.preserve_id,
+                                              topic.audio_output == ros_portal_config::AudioOutput::Opus});
+      }
+    }
+  }
   options.preserve_id_topic_patterns = compileAndLog(preserveIdTopicPatterns(topics), logger);
   options.best_effort_qos_topic_patterns = compileAndLog(best_effort_qos_topics, logger);
   options.ros_topic_stats_topic_patterns =

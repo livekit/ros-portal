@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <rclcpp/logger.hpp>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "ros_portal/latched_topic_forwarder.hpp"
@@ -46,6 +47,20 @@ TopicForwarder::Options topicForwarderOptions(const std::vector<ros_portal_confi
                                               const std::size_t max_qos_depth,
                                               const std::vector<std::string>& best_effort_qos_topics,
                                               const rclcpp::Logger& logger);
+
+/// @brief Build the topic entries that the configured agents imply.
+///
+/// Each `ros_audio_topic` becomes an outbound entry and each `agent_audio_track`
+/// becomes an inbound entry. Append the result to the configured topics.
+/// @param agents Configured agents.
+/// @return Topic entries for the agent audio routes.
+std::vector<ros_portal_config::TopicConfig> agentTopicConfigs(
+    const std::vector<ros_portal_config::AgentConfig>& agents);
+
+/// @brief Collect the outbound audio topics that stay muted until their agent is dispatched.
+/// @param agents Configured agents.
+/// @return Every `ros_audio_topic`, by literal name.
+std::unordered_set<std::string> gatedAudioTopics(const std::vector<ros_portal_config::AgentConfig>& agents);
 
 /// @brief Build outbound ServiceForwarder routes from the configured services.
 /// @param services Configured services; only `Direction::Out` entries yield a

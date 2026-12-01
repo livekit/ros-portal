@@ -38,9 +38,11 @@ namespace ros_portal {
 class OutboundAudioTrack {
 public:
   /// @brief Construct a worker for a single ROS topic.
+  /// @param gate_open Initial gate state. A closed gate drops input and keeps the track muted.
   OutboundAudioTrack(std::string topic, TopicForwarder::PublishAudioTrack publish, IsRoomAvailableFn available,
                      rclcpp::Logger logger, std::atomic<std::uint64_t>& publish_failures,
-                     std::atomic<std::uint64_t>& capture_failures, std::string_view ros_type = kRawAudioMsgType);
+                     std::atomic<std::uint64_t>& capture_failures, std::string_view ros_type = kRawAudioMsgType,
+                     bool gate_open = true);
   ~OutboundAudioTrack();
 
   /// @brief Validate and enqueue audio from the ROS subscription callback.
@@ -58,6 +60,9 @@ public:
   std::string_view rosType() const { return ros_type_; }
   /// @brief Drop queued PCM on a connection or source discontinuity.
   void discard();
+  /// @brief Open or close the gate. The worker applies the mute state to a published track.
+  /// @param open True to accept and send audio, false to drop input and mute.
+  void setGateOpen(bool open);
   /// @brief Signal, join, and unpublish on removal. Call from the owner only.
   void stop();
   /// @brief Return whether publication has succeeded.
@@ -93,6 +98,8 @@ private:
   std::chrono::steady_clock::time_point last_chunk_{};
   int logged_rate_change_{0};
   bool stopped_{false};
+  bool gate_open_;
+  bool gate_changed_{false};
   std::atomic_bool published_{false};
   std::thread thread_;
 };

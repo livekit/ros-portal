@@ -792,6 +792,49 @@ TEST(ConfigParserTest, ParsesMalformedFileThrowsConfigError) {
   std::remove(path.string().c_str());
 }
 
+TEST(ConfigParserTest, ParsesAgents) {
+  const auto config = parse(R"(
+ros_portal:
+  version: "0.0.1"
+  agents:
+    - name: hey-ros
+      dispatch_url: https://example.livekit.cloud/agents/hey-ros/_/dispatch
+      wakeword_topic: /wakeword/detected
+      ros_audio_topic: /audio/microphone
+      agent_audio_track: /agent/speech
+    - name: teleop
+      dispatch_url: https://example.livekit.cloud/agents/teleop/_/dispatch
+      wakeword_topic: /wakeword_teleop/detected
+  topics:
+    - topic: /audio/microphone
+      direction: in
+)");
+  ASSERT_EQ(config.agents.size(), 2U);
+  EXPECT_EQ(config.agents[0].name, "hey-ros");
+  EXPECT_EQ(config.agents[0].dispatch_url, "https://example.livekit.cloud/agents/hey-ros/_/dispatch");
+  EXPECT_EQ(config.agents[0].wakeword_topic, "/wakeword/detected");
+  EXPECT_EQ(config.agents[0].ros_audio_topic, "/audio/microphone");
+  EXPECT_EQ(config.agents[0].agent_audio_track, "/agent/speech");
+  EXPECT_FALSE(config.agents[1].ros_audio_topic.has_value());
+  EXPECT_FALSE(config.agents[1].agent_audio_track.has_value());
+}
+
+TEST(ConfigParserTest, RejectsInvalidAgents) {
+  const std::string root = "ros_portal:\n  version: '0.0.1'\n  agents:\n";
+  const std::string agent =
+      "    - name: a\n      dispatch_url: https://example.com/dispatch\n"
+      "      wakeword_topic: /wakeword/detected\n";
+  expectInvalid(root + agent + agent, "unique agent names");
+  expectInvalid(root + "    - name: a\n      wakeword_topic: /wakeword/detected\n", "missing required field");
+  const std::string gated = root + agent + "      ros_audio_topic: /mic\n  topics:\n    - topic: /mic\n";
+  expectInvalid(gated + "      direction: out\n", "ros_audio_topic absent from outbound topics");
+  expectInvalid(gated + "      direction: bidirectional\n", "ros_audio_topic absent from outbound topics");
+  expectInvalid(root +
+                    "    - name: a\n      dispatch_url: https://example.com/dispatch\n"
+                    "      wakeword_topic: /w\n      wakeword: true\n",
+                "unknown field 'wakeword'");
+}
+
 TEST(ConfigParserTest, ConvertsDirectionToString) {
   EXPECT_STREQ(toString(Direction::In), "in");
   EXPECT_STREQ(toString(Direction::Out), "out");

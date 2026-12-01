@@ -30,9 +30,11 @@
 #include <string>
 #include <vector>
 
+#include "ros_portal/agent_session.hpp"
 #include "ros_portal/diagnostics/diagnostics_fns.hpp"
 #include "ros_portal/graph/graph_types.hpp"
 #include "ros_portal/service_forwarder.hpp"
+#include "ros_portal/token_loader.hpp"
 #include "ros_portal/types.hpp"
 #include "ros_portal_config/config/config_parser.hpp"
 
@@ -60,6 +62,10 @@ class VideoSourceManager;
 inline constexpr const char* kRobotParticipantAttribute = "lk.robot";
 /// @brief LiveKit participant attribute key holding the ROS Portal version; absent for non-portal participants.
 inline constexpr const char* kRosPortalVersion = "lk.ros_portal_version";
+/// @brief LiveKit participant attribute key for defining a portal role
+inline constexpr const char* kLiveKitPortalRole = "lk.portal.role";
+/// @brief LiveKit participant attribute value for defining a portal role.
+inline constexpr const char* kLiveKitPortalRoleValue = "robot";
 
 /// @brief The main ROS Portal node.
 ///
@@ -176,6 +182,14 @@ private:
   /// @param response Service response, including an error when room operations are unavailable.
   /// @note Called by the ROS executor; serialized with shutdown to protect room lifetime.
   void listParticipants(ros_portal_msgs::srv::ListParticipants::Response& response);
+
+  /// @brief Dispatch agent @p agent and open its audio gate when no agent runs; else log and ignore.
+  /// @param agent Index into the configured `agents`.
+  /// @note Called by the ROS executor. Blocks this callback for one dispatch request.
+  void onWakeword(std::size_t agent);
+
+  /// @brief Open or close the gate of one gated outbound audio topic. Ignores an empty @p topic.
+  void setAudioGate(const std::string& topic, bool open);
 
   /// @brief Handle a remote LiveKit data track being published.
   void onDataTrackPublished(livekit::Room& room, const livekit::DataTrackPublishedEvent& event) override;
@@ -337,6 +351,12 @@ private:
   rclcpp::TimerBase::SharedPtr connection_timer_;
   /// @brief Node-lifetime service for local and remote LiveKit participant discovery.
   rclcpp::Service<ros_portal_msgs::srv::ListParticipants>::SharedPtr list_participants_service_;
+  /// @brief Wake word detections, one per configured agent.
+  std::vector<rclcpp::GenericSubscription::SharedPtr> wakeword_subscriptions_;
+  /// @brief Loads the room token sent with each dispatch; present only when `ros_portal.agents` is not empty.
+  std::optional<TokenLoader> agent_token_loader_;
+  /// @brief The configured agents and the one that runs; present only when `ros_portal.agents` is not empty.
+  std::unique_ptr<AgentSession> agent_session_;
   //! @brief Owns graph events, snapshots, and the discovery worker.
   std::unique_ptr<graph::GraphManager> graph_manager_;
 

@@ -16,10 +16,14 @@
 
 #include <gtest/gtest.h>
 
+#include <condition_variable>
 #include <fstream>
 #include <future>
 #include <iterator>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
+#include <vector>
 
 #include "ros_portal/audio_tracks.hpp"
 
@@ -293,6 +297,71 @@ TEST(OutboundAudioTrackTest, DecodesMp3SplitAcrossChunks) {
   ASSERT_EQ(frame.wait_for(2s), std::future_status::ready);
   EXPECT_EQ(frame.get().size(), 160U);
   EXPECT_EQ(captured.rate(), 16000);
+}
+
+TEST(OutboundAudioTrackTest, ClosedGateDropsInputAndMutesPublishedTrack) {
+  using namespace std::chrono_literals;
+  std::atomic<std::uint64_t> publish_failures{0};
+  std::atomic<std::uint64_t> capture_failures{0};
+  std::mutex mutex;
+  std::condition_variable changed;
+  int publishes = 0;
+  int captures = 0;
+  std::vector<bool> mutes;
+  OutboundAudioTrack track(
+      "/pcm",
+      [&](const std::string&, int, int) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        ++publishes;
+        return TopicForwarder::AudioTrackSink{
+            [&](const livekit::AudioFrame&) {
+              const std::lock_guard<std::mutex> lock(mutex);
+              ++captures;
+              changed.notify_all();
+            },
+            []() {},
+            [&](bool muted) {
+              const std::lock_guard<std::mutex> lock(mutex);
+              mutes.push_back(muted);
+              changed.notify_all();
+            },
+        };
+      },
+      []() { return true; }, rclcpp::get_logger("outbound_audio_test"), publish_failures, capture_failures,
+      kRawAudioMsgType, false);
+  foxglove_msgs::msg::RawAudio chunk;
+  chunk.sample_rate = 16000;
+  chunk.number_of_channels = 1;
+  chunk.format = "pcm-s16";
+  writePcm16(std::vector<std::int16_t>(160U, 7), chunk.data);
+  const auto wait_for = [&](const auto& done) {
+    std::unique_lock<std::mutex> lock(mutex);
+    return changed.wait_for(lock, 2s, done);
+  };
+
+  // A closed gate drops audio, so the track is never published.
+  EXPECT_EQ(track.enqueue(chunk), AudioPcmQueue::PushResult::Accepted);
+  std::this_thread::sleep_for(50ms);
+  {
+    const std::lock_guard<std::mutex> lock(mutex);
+    EXPECT_EQ(publishes, 0);
+  }
+
+  track.setGateOpen(true);
+  EXPECT_EQ(track.enqueue(chunk), AudioPcmQueue::PushResult::Accepted);
+  ASSERT_TRUE(wait_for([&] { return captures == 1; }));
+
+  track.setGateOpen(false);
+  ASSERT_TRUE(wait_for([&] { return mutes == std::vector<bool>{true}; }));
+  EXPECT_EQ(track.enqueue(chunk), AudioPcmQueue::PushResult::Accepted);
+  std::this_thread::sleep_for(50ms);
+
+  track.setGateOpen(true);
+  ASSERT_TRUE(wait_for([&] { return mutes == std::vector<bool>{true, false}; }));
+  track.stop();
+  const std::lock_guard<std::mutex> lock(mutex);
+  EXPECT_EQ(publishes, 1);
+  EXPECT_EQ(captures, 1);
 }
 
 } // namespace

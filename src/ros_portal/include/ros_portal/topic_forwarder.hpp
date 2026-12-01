@@ -198,6 +198,9 @@ public:
     /// @brief Regex patterns for outbound subscriptions that publish ROS 2
     /// topic statistics on `<topic>/statistics` (a child topic per measured topic).
     std::vector<std::regex> ros_topic_stats_topic_patterns;
+    /// @brief Outbound audio topics, by literal name, that stay muted until
+    /// setAudioGateOpen() opens them (config `agents[].ros_audio_topic`).
+    std::unordered_set<std::string> gated_audio_topics;
     /// @brief Minimum subscription history depth when no publishers exist.
     size_t min_qos_depth{kDefaultMinQosDepth};
     /// @brief Maximum subscription history depth after publisher aggregation.
@@ -222,6 +225,8 @@ public:
   struct AudioTrackSink {
     std::function<void(const livekit::AudioFrame&)> capture_frame;
     std::function<void()> unpublish;
+    /// @brief Mute or unmute the published track. May be empty.
+    std::function<void(bool muted)> set_muted;
   };
 
   using PublishAudioTrack = std::function<AudioTrackSink(const std::string&, int, int)>;
@@ -314,6 +319,13 @@ public:
   void onAudioTrackUnsubscribed(const std::string& sid);
   /// @brief Discard pending audio when the connection loses transport.
   void discardOutboundAudio();
+  /// @brief Open or close the gate of one topic in `gated_audio_topics`.
+  ///
+  /// A closed gate drops ROS audio before decoding and mutes a published track.
+  /// Every gate starts closed for each new forwarder.
+  /// @param topic Gated outbound audio topic. Other topics are ignored.
+  /// @param open True to send audio, false to mute it.
+  void setAudioGateOpen(const std::string& topic, bool open);
 
 private:
 #ifdef BUILD_TESTING
@@ -606,6 +618,8 @@ private:
   std::unordered_map<std::string, std::shared_ptr<OutboundAudioTrack>> outbound_audio_tracks_;
   /// @brief Outbound-matched audio topics, kept after a reap so a returning source resubscribes.
   std::unordered_set<std::string> outbound_audio_topics_;
+  /// @brief Gated audio topics that are open, protected by outbound_topics_mutex_.
+  std::unordered_set<std::string> open_audio_gates_;
   /// @brief Protects admitted audio readers and their recently retired writer GIDs.
   std::mutex inbound_audio_mutex_;
   std::unordered_map<std::string, std::shared_ptr<InboundAudioTrack>> inbound_audio_tracks_;

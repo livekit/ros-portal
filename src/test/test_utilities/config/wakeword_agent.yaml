@@ -1,0 +1,40 @@
+# Copyright 2026 LiveKit
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+$schema: https://raw.githubusercontent.com/livekit/ros-portal/main/src/ros_portal_config/schema/ros_portal_config.schema.json
+
+ros_portal:
+  version: "0.0.1"
+
+  # On a wake word, ROS Portal dispatches that agent when no agent is in the room.
+  # Only one agent runs at a time. The room token needs an agentEndpoint call
+  # grant for each agent. Use "_" in place of "dev" for a deployed agent.
+  agents:
+    - name: "hey-ros"
+      # Dispatch route of the agent.
+      dispatch_url: "https://<project>.livekit.cloud/agents/hey-ros/dev/dispatch"
+      # livekit_wakeword_msgs/msg/Detection topic that dispatches this agent.
+      wakeword_topic: "/wakeword/detected"
+      # Sent to the room only while this agent is dispatched or in the room.
+      # To always send an audio topic, put it in `topics` instead.
+      ros_audio_topic: "/audio/microphone"
+      # Agent speech track, accepted only from the dispatched agent. ROS Portal
+      # publishes it on the ROS topic of the same name as foxglove_msgs/msg/RawAudio.
+      agent_audio_track: "/agent/speech"
+
+  topics:
+    # Another microphone, always sent to the room.
+    - topic: "/audio/another_microphone"
+      direction: out

@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <rclcpp/logger.hpp>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "ros_portal/utils/topic_matcher.hpp"
@@ -107,6 +108,29 @@ TEST(ConfigMappingTest, TopicForwarderOptionsRoutesPreserveId) {
                                              /*best_effort_qos_topics=*/{}, testLogger());
 
   EXPECT_TRUE(matchesAnyPattern("/remote/state", options.preserve_id_topic_patterns));
+}
+
+TEST(ConfigMappingTest, AgentsImplyAudioRoutesAndGates) {
+  bc::AgentConfig full;
+  full.name = "hey-ros";
+  full.ros_audio_topic = "/audio/microphone";
+  full.agent_audio_track = "/agent/speech";
+  bc::AgentConfig bare;
+  bare.name = "teleop";
+
+  const auto topics = agentTopicConfigs({full, bare});
+  ASSERT_EQ(topics.size(), 2U);
+  EXPECT_EQ(topics[0].topic, "/audio/microphone");
+  EXPECT_EQ(topics[0].direction, bc::Direction::Out);
+  EXPECT_EQ(topics[1].topic, "/agent/speech");
+  EXPECT_EQ(topics[1].direction, bc::Direction::In);
+
+  const auto options = topicForwarderOptions(topics, false, 1, 10, {}, testLogger());
+  EXPECT_TRUE(matchesAnyPattern("/audio/microphone", options.outgoing_topic_patterns));
+  EXPECT_EQ(options.incoming_media_topics.count("/agent/speech"), 1U);
+
+  const auto gated = gatedAudioTopics({full, bare});
+  EXPECT_EQ(gated, (std::unordered_set<std::string>{"/audio/microphone"}));
 }
 
 TEST(ConfigMappingTest, IncomingVideoTopicsUseExactInboundNames) {

@@ -70,7 +70,7 @@ struct OutboundAudioTrack::Mp3Decoder {
 OutboundAudioTrack::OutboundAudioTrack(std::string topic, TopicForwarder::PublishAudioTrack publish,
                                        IsRoomAvailableFn available, rclcpp::Logger logger,
                                        std::function<void(Failure)> on_failure, std::string_view ros_type,
-                                       InputClock input_clock)
+                                       InputClock input_clock, bool gate_open)
     : topic_(std::move(topic)),
       ros_type_(ros_type),
       publish_(std::move(publish)),
@@ -80,13 +80,14 @@ OutboundAudioTrack::OutboundAudioTrack(std::string topic, TopicForwarder::Publis
       input_clock_(std::move(input_clock)),
       decoder_(nullptr, opus_decoder_destroy),
       mp3_(std::make_unique<Mp3Decoder>()),
+      gate_open_(gate_open),
       thread_(&OutboundAudioTrack::run, this) {}
 
 OutboundAudioTrack::~OutboundAudioTrack() { stop(); }
 
 utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const foxglove_msgs::msg::RawAudio& message) {
   const std::lock_guard<std::mutex> lock(mutex_);
-  if (stopped_ || !available_()) {
+  if (stopped_ || !gate_open_ || !available_()) {
     return utils::AudioPcmQueue::PushResult::Accepted;
   }
   if (message.format != "pcm-s16" || message.sample_rate > static_cast<std::uint32_t>(utils::kMaxAudioRate) ||
@@ -116,7 +117,7 @@ utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const foxglove_msgs
 
 utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const audio_common_msgs::msg::AudioData& message) {
   const std::lock_guard<std::mutex> lock(mutex_);
-  if (stopped_ || !available_()) {
+  if (stopped_ || !gate_open_ || !available_()) {
     return utils::AudioPcmQueue::PushResult::Accepted;
   }
   if (info_ && equalsIgnoreCase(info_->coding_format, "mp3")) {
@@ -191,7 +192,7 @@ utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueueMp3(const std::vecto
 
 utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const foxglove_msgs::msg::CompressedAudio& message) {
   const std::lock_guard<std::mutex> lock(mutex_);
-  if (stopped_ || !available_()) {
+  if (stopped_ || !gate_open_ || !available_()) {
     return utils::AudioPcmQueue::PushResult::Accepted;
   }
   if (input_clock_() - last_chunk_ > utils::kAudioInputTimeout) {
@@ -278,6 +279,19 @@ void OutboundAudioTrack::discard() {
   resetInput();
 }
 
+void OutboundAudioTrack::setGateOpen(bool open) {
+  {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (gate_open_ == open) {
+      return;
+    }
+    gate_open_ = open;
+    gate_changed_ = true;
+    resetInput();
+  }
+  changed_.notify_one();
+}
+
 void OutboundAudioTrack::stop() {
   {
     const std::lock_guard<std::mutex> lock(mutex_);
@@ -300,26 +314,43 @@ void OutboundAudioTrack::run() {
   while (true) {
     int rate = 0;
     bool publish_now = false;
+    bool gate_changed = false;
+    bool muted = false;
     {
       std::unique_lock<std::mutex> lock(mutex_);
-      changed_.wait(lock, [this]() { return stopped_ || queue_.ready(); });
+      changed_.wait(lock, [this]() { return stopped_ || gate_changed_ || queue_.ready(); });
       changed_.wait_until(lock, next_capture, [this]() { return stopped_; });
       if (stopped_) {
         break;
       }
+      gate_changed = std::exchange(gate_changed_, false);
+      muted = !gate_open_;
       if (!available_() || input_clock_() - last_chunk_ > utils::kAudioInputTimeout) {
         queue_.clear();
       }
-      if (!queue_.ready()) {
-        continue;
+      if (queue_.ready()) {
+        rate = queue_.rate();
+        if (frame.sampleRate() != rate) {
+          frame = livekit::AudioFrame::create(rate, utils::kOutboundAudioChannels, rate / 100);
+        }
+        queue_.pop(frame.data());
       }
-      rate = queue_.rate();
-      if (frame.sampleRate() != rate) {
-        frame = livekit::AudioFrame::create(rate, utils::kOutboundAudioChannels, rate / 100);
-      }
-      queue_.pop(frame.data());
-      publish_now = !sink.capture_frame && SteadyClock::now() >= next_publish;
+      publish_now = rate != 0 && !sink.capture_frame && SteadyClock::now() >= next_publish;
       publishing_ = publish_now;
+    }
+    // A track is published only after the gate opens, so it starts unmuted.
+    if (gate_changed && sink.set_muted) {
+      try {
+        sink.set_muted(muted);
+        RCLCPP_INFO(logger_, "%s LiveKit audio track '%s'", muted ? "Muted" : "Unmuted", topic_.c_str());
+      } catch (const std::exception& error) {
+        on_failure_(Failure::Publish);
+        RCLCPP_WARN(logger_, "Failed to change mute state of LiveKit audio track '%s': %s", topic_.c_str(),
+                    error.what());
+      }
+    }
+    if (rate == 0) {
+      continue;
     }
     const auto popped = SteadyClock::now();
 

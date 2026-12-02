@@ -104,6 +104,12 @@ AudioPcmQueue::PushResult OutboundAudioTrack::enqueuePcm(int rate) {
   if (now - last_chunk_ > kAudioQueueDuration) {
     queue_.clear();
   }
+  // The LiveKit AudioSource keeps its first rate, so a new rate cannot be forwarded.
+  if (queue_.rate() != 0 && rate != queue_.rate() && rate != logged_rate_change_) {
+    logged_rate_change_ = rate;
+    RCLCPP_ERROR(logger_, "Audio on '%s' changed sample rate from %d Hz to %d Hz; restart the node to forward it",
+                 topic_.c_str(), queue_.rate(), rate);
+  }
   const auto result = queue_.push(rate, kOutboundAudioChannels, pcm_);
   if (result == AudioPcmQueue::PushResult::Invalid) {
     resetInput();

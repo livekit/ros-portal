@@ -72,6 +72,7 @@ private:
   std::vector<std::int16_t> pcm_;
   std::unique_ptr<OpusDecoder, decltype(&opus_decoder_destroy)> decoder_{nullptr, opus_decoder_destroy};
   std::chrono::steady_clock::time_point last_chunk_{};
+  int logged_rate_change_{0};
   bool stopped_{false};
   std::atomic_bool published_{false};
   std::thread thread_;

@@ -1,0 +1,19 @@
+services:
+  ros_portal:
+    image: livekit/ros-portal:jazzy-v0.3.0
+    container_name: ros_portal
+    network_mode: host
+    privileged: true
+    # Privileged gives access to host /dev, including /dev/video*
+    environment:
+      LIVEKIT_URL: ${LIVEKIT_URL:?Set LIVEKIT_URL}
+      LIVEKIT_TOKEN: ${LIVEKIT_TOKEN:?Set LIVEKIT_TOKEN}
+    volumes:
+      - /dev:/dev
+      - ${LIVEKIT_CONFIG:?Set LIVEKIT_CONFIG}:/tmp/ros_portal.yaml:ro
+    command:
+      - ros2
+      - launch
+      - ros_portal
+      - ros_portal.launch.py
+      - config_path:=/tmp/ros_portal.yaml

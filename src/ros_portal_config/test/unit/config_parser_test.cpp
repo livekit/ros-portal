@@ -828,8 +828,8 @@ ros_portal:
 
 TEST(ConfigParserTest, RequiresInboundAudioRouteForAudioOutput) {
   const std::string yaml = "ros_portal:\n  version: '0.0.1'\n  topics:\n    - topic: /mic\n      audio_output: opus\n";
-  expectInvalid(yaml + "      direction: in\n", "audio_output on an inbound audio route");
-  expectInvalid(yaml + "      direction: out\n      audio: true\n", "audio_output on an inbound audio route");
+  expectInvalid(yaml + "      direction: in\n", "audio_output without audio: true");
+  expectInvalid(yaml + "      direction: out\n      audio: true\n", "audio_output with direction: out");
 }
 
 TEST(ConfigParserTest, RejectsConflictingAudioRoutes) {

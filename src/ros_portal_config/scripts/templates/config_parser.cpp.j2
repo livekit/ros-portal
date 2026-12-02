@@ -305,7 +305,8 @@ bool parseBooleanValue(const YAML::Node & node, const std::string & path)
 {% endfor %}
 {% if spec.cpp_name == "TopicConfig" %}
   if (node["audio_output"] && (!value.audio || value.direction == Direction::Out)) {
-    utils::fail(path, node, "audio_output on an inbound audio route", value.topic);
+    utils::fail(path, node, "audio_output only with audio: true and direction in or bidirectional",
+                value.audio ? "audio_output with direction: out" : "audio_output without audio: true");
   }
   if (value.audio) {
     static const std::regex topic_pattern("/?[a-zA-Z_][a-zA-Z0-9_]*(/[a-zA-Z_][a-zA-Z0-9_]*)*");

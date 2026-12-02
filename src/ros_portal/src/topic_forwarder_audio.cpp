@@ -172,6 +172,7 @@ void OutboundAudioTrack::run() {
       }
       queue_.pop(frame.data());
     }
+    const auto popped = SteadyClock::now();
 
     if (!sink.capture_frame && SteadyClock::now() >= next_publish) {
       next_publish = SteadyClock::now() + kAudioPublishRetry;
@@ -183,13 +184,15 @@ void OutboundAudioTrack::run() {
       published_.store(static_cast<bool>(sink.capture_frame));
       if (sink.capture_frame) {
         RCLCPP_INFO(logger_, "Published ROS audio '%s' as a LiveKit track (%d Hz mono)", topic_.c_str(), rate);
-      } else {
+      } else if (available_()) {
+        // An unavailable room returns an empty sink without failing.
         ++publish_failures_;
       }
     }
     const auto now = SteadyClock::now();
     next_capture = (now >= next_capture + kAudioFramePeriod ? now : next_capture) + kAudioFramePeriod;
-    if (sink.capture_frame && available_() && SteadyClock::now() - now < kAudioQueueDuration) {
+    // Drop a frame that went stale while publish_ blocked.
+    if (sink.capture_frame && available_() && now - popped < kAudioQueueDuration) {
       try {
         sink.capture_frame(frame);
       } catch (const std::exception& error) {
@@ -242,7 +245,13 @@ void InboundAudioTrack::start() {
 }
 
 void InboundAudioTrack::stop() {
-  if (!stopped_.exchange(true)) {
+  bool was_stopped = false;
+  {
+    // Wait for an in-flight updateDemand so setEnabled never runs after stop.
+    const std::lock_guard<std::mutex> lock(demand_mutex_);
+    was_stopped = stopped_.exchange(true);
+  }
+  if (!was_stopped) {
     stream_->close();
   }
   if (thread_.joinable()) {

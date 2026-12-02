@@ -219,11 +219,10 @@ void TopicForwarder::reconcileTopics(const TopicNamesAndTypes& topic_names_and_t
       }
     }
 
-    const auto audio = options_.audio_routes.find(topic_name);
-    const bool outbound = audio == options_.audio_routes.end()
-                              ? utils::matchesAnyPattern(topic_name, options_.outgoing_topic_patterns)
-                              : audio->second.outbound;
-    if (!outbound || utils::isRmwBufferTopic(topic_name)) {
+    // refreshAudioPublishers owns audio routes, so it can ignore the Portal's own inbound publisher.
+    if (options_.audio_routes.count(topic_name) != 0U ||
+        !utils::matchesAnyPattern(topic_name, options_.outgoing_topic_patterns) ||
+        utils::isRmwBufferTopic(topic_name)) {
       continue;
     }
 
@@ -235,6 +234,7 @@ void TopicForwarder::reconcileTopics(const TopicNamesAndTypes& topic_names_and_t
     RCLCPP_INFO(logger_, "Discovered matching topic: '%s' [%s]", topic_name.c_str(), topic_type.c_str());
     createSubscriber(topic_name, topic_type);
   }
+  refreshAudioPublishers();
 }
 
 bool TopicForwarder::reapExpiredSubscriptions() {

@@ -126,7 +126,8 @@ TEST_F(RosPortalTestE2E, BridgesBidirectionalAudioWithoutReplayingRemoteSamples)
                               "DataTrack alongside AudioTrack"));
   EXPECT_EQ(robotANode()->count_publishers(kAudioTopic), 1U)
       << "The receiver sent a new track back from its own ROS publisher";
-  EXPECT_TRUE(waitFor([&]() { return robotBNode()->count_subscribers(kAudioTopic) >= 2U; }, kGraphTimeout));
+  EXPECT_EQ(robotBNode()->count_subscribers(kAudioTopic), 1U)
+      << "The receiver subscribed to its own inbound audio publisher";
 }
 
 TEST_F(RosPortalTestE2E, BridgesFoxgloveOpusInBothDirections) {

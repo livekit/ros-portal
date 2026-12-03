@@ -1,0 +1,143 @@
+/*
+ * Copyright 2026 LiveKit
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#pragma once
+
+#include <livekit/audio_stream.h>
+#include <opus/opus.h>
+
+#include <condition_variable>
+#include <foxglove_msgs/msg/compressed_audio.hpp>
+#include <foxglove_msgs/msg/raw_audio.hpp>
+#include <variant>
+
+#include "audio_pcm.hpp"
+#include "ros_portal/topic_forwarder.hpp"
+
+namespace ros_portal {
+
+/// @brief One ROS PCM input and a paced, bounded LiveKit capture worker.
+class OutboundAudioTrack {
+public:
+  /// @brief Construct a worker for a single ROS topic.
+  OutboundAudioTrack(std::string topic, TopicForwarder::PublishAudioTrack publish, IsRoomAvailableFn available,
+                     rclcpp::Logger logger, std::atomic<std::uint64_t>& publish_failures,
+                     std::atomic<std::uint64_t>& capture_failures, std::string_view ros_type = kRawAudioMsgType);
+  ~OutboundAudioTrack();
+
+  /// @brief Validate and enqueue audio from the ROS subscription callback.
+  AudioPcmQueue::PushResult enqueue(const foxglove_msgs::msg::RawAudio& message);
+  /// @brief Decode a complete Opus packet and enqueue its mono PCM.
+  AudioPcmQueue::PushResult enqueue(const foxglove_msgs::msg::CompressedAudio& message);
+  /// @brief Return the ROS message type of the worker's subscription.
+  std::string_view rosType() const { return ros_type_; }
+  /// @brief Drop queued PCM on a connection or source discontinuity.
+  void discard();
+  /// @brief Signal, join, and unpublish on removal. Call from the owner only.
+  void stop();
+  /// @brief Return whether publication has succeeded.
+  bool published() const { return published_.load(); }
+
+private:
+  /// @brief Queue converted PCM with the worker mutex held.
+  AudioPcmQueue::PushResult enqueuePcm(int rate);
+  /// @brief Clear queued samples and decoder state with the worker mutex held.
+  void resetInput();
+  /// @brief Pace complete frames and keep SDK calls on this worker.
+  void run();
+
+  std::string topic_;
+  std::string ros_type_;
+  TopicForwarder::PublishAudioTrack publish_;
+  IsRoomAvailableFn available_;
+  rclcpp::Logger logger_;
+  std::atomic<std::uint64_t>& publish_failures_;
+  std::atomic<std::uint64_t>& capture_failures_;
+  std::mutex mutex_;
+  std::condition_variable changed_;
+  AudioPcmQueue queue_;
+  std::vector<std::int16_t> pcm_;
+  std::unique_ptr<OpusDecoder, decltype(&opus_decoder_destroy)> decoder_{nullptr, opus_decoder_destroy};
+  std::chrono::steady_clock::time_point last_chunk_{};
+  int logged_rate_change_{0};
+  bool stopped_{false};
+  std::atomic_bool published_{false};
+  std::thread thread_;
+};
+
+using AudioWriterGid = std::array<std::uint8_t, RMW_GID_STORAGE_SIZE>;
+
+/// @brief One decoded remote audio stream and its typed ROS publisher.
+class InboundAudioTrack {
+public:
+  using RawPublisher = rclcpp::Publisher<foxglove_msgs::msg::RawAudio>;
+  using OpusPublisher = rclcpp::Publisher<foxglove_msgs::msg::CompressedAudio>;
+  using Publisher = std::variant<RawPublisher::SharedPtr, OpusPublisher::SharedPtr>;
+
+  /// @brief Identify the incoming track and its resolved ROS output.
+  struct Route {
+    std::string name;
+    std::string identity;
+    std::string topic;
+  };
+
+  /// @brief The caller registers the GIDs before starting frame delivery.
+  InboundAudioTrack(Route route, Publisher publisher, std::vector<AudioWriterGid> writer_gids,
+                    std::shared_ptr<livekit::AudioStream> stream,
+                    std::shared_ptr<livekit::RemoteTrackPublication> publication, IsRoomAvailableFn available,
+                    std::function<bool()> has_consumer, rclcpp::Clock::SharedPtr clock, rclcpp::Logger logger,
+                    std::atomic<std::uint64_t>& failures);
+  ~InboundAudioTrack();
+
+  /// @brief Start the reader after registration in the feedback filter.
+  void start();
+  /// @brief Close the SDK stream and join the reader.
+  void stop();
+  /// @brief Update SDK delivery according to downstream ROS subscriptions.
+  void updateDemand();
+
+  /// @brief Return the resolved ROS output topic.
+  const std::string& topic() const { return route_.topic; }
+  /// @brief Return ROS and RMW buffer writer IDs for feedback suppression.
+  const std::vector<AudioWriterGid>& gids() const { return writer_gids_; }
+  /// @brief Return whether the reader remains alive.
+  bool alive() const { return alive_.load(); }
+  /// @brief Return whether remote media delivery is paused.
+  bool paused() const { return paused_.load(); }
+
+private:
+  /// @brief Read PCM and publish it while the room and ROS consumer are available.
+  void run();
+
+  Route route_;
+  Publisher publisher_;
+  std::vector<AudioWriterGid> writer_gids_;
+  std::shared_ptr<livekit::AudioStream> stream_;
+  std::shared_ptr<livekit::RemoteTrackPublication> publication_;
+  IsRoomAvailableFn available_;
+  std::function<bool()> has_consumer_;
+  rclcpp::Clock::SharedPtr clock_;
+  rclcpp::Logger logger_;
+  std::atomic<std::uint64_t>& failures_;
+  std::mutex demand_mutex_;
+  std::atomic_bool stopped_{false};
+  std::atomic_bool alive_{false};
+  std::atomic_bool paused_{false};
+  std::atomic_bool wanted_{false};
+  std::thread thread_;
+};
+
+} // namespace ros_portal

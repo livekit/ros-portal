@@ -57,3 +57,30 @@ message: 'state is: True'
 
 See [ROS2 CLI calls](../../docs/ros2_cli_calls.md) for the
 full `ros2 service call` proxy reference.
+
+## Microphone publisher
+
+[`scripts/microphone_publisher.py`](./scripts/microphone_publisher.py) reads
+16 kHz mono `s16le` PCM from a FIFO and publishes it as
+`foxglove_msgs/msg/RawAudio`. A FIFO is a named pipe in the file system.
+ffmpeg on the macOS host captures the microphone and writes to the FIFO in the
+container.
+
+```bash
+# In the container:
+mkfifo /tmp/mic.pcm
+ros2 run test_utilities microphone_publisher.py
+# On the macOS host:
+ffmpeg -nostdin -f avfoundation -i :default -ac 1 -ar 16000 -f s16le - \
+  | docker exec -i <container> sh -c 'cat > /tmp/mic.pcm'
+```
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `pcm_path` | `/tmp/mic.pcm` | The FIFO that ffmpeg writes to. |
+| `topic` | `/audio/microphone` | Output topic. |
+
+The node stops when ffmpeg stops.
+
+To send the audio to LiveKit, add the topic to the ROS Portal configuration
+with `audio: true`. See [Audio tracks](../../../docs/configuration.md#audio-tracks).

@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <diagnostic_msgs/msg/diagnostic_status.hpp>
 #include <diagnostic_updater/diagnostic_status_wrapper.hpp>
+#include <foxglove_msgs/msg/raw_audio.hpp>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -227,6 +228,46 @@ TEST_F(TopicForwarderTest, TypeResolutionFallsBackWhenSnapshotProviderReturnsNul
   ASSERT_TRUE(spinUntil([&]() { return node_->get_topic_names_and_types().count("/remote/null_snapshot") > 0U; }));
 
   EXPECT_EQ(forwarder.resolveInboundRosTopicType("/remote/null_snapshot", std::nullopt), "std_msgs/msg/String");
+}
+
+TEST_F(TopicForwarderTest, FoxgloveAudioRetainsTheDataRouteOutsideNativeAudioConfig) {
+  constexpr char topic[] = "/allowed/mic";
+  auto options = makeOptions();
+  options.audio_routes.emplace("/allowed/inbound_audio", TopicForwarder::AudioRoute{true, false, false});
+  TopicForwarder forwarder(std::move(options), nodeInterfaces(), makeLiveKitMethods(), diagnostics_fns_);
+
+  forwarder.reconcileTopics({{topic, {kRawAudioMsgType}}, {"/allowed/inbound_audio", {kRawAudioMsgType}}});
+  EXPECT_EQ(node_->count_subscribers(topic), 1U);
+  EXPECT_EQ(node_->count_subscribers("/allowed/inbound_audio"), 0U);
+}
+
+TEST_F(TopicForwarderTest, AudioReapsAndRestoresWhenOnlyItsLocalOutputRemains) {
+  constexpr char topic[] = "/allowed/mic";
+  using Message = foxglove_msgs::msg::RawAudio;
+  auto options = makeOptions();
+  options.audio_routes.emplace(topic, TopicForwarder::AudioRoute{true, true, false});
+  options.inactive_subscription_grace = 0ms;
+  auto methods = makeLiveKitMethods();
+  methods.publish_audio_track = [](const std::string&, int, int) { return TopicForwarder::AudioTrackSink{}; };
+  TopicForwarder forwarder(std::move(options), nodeInterfaces(), std::move(methods), diagnostics_fns_);
+
+  // The topic name and type remain visible through the bridge's own output.
+  auto bridge_output = node_->create_publisher<Message>(topic, 10);
+  auto source = std::make_shared<rclcpp::Node>("external_pcm_source");
+  auto publisher = source->create_publisher<Message>(topic, 10);
+  ASSERT_TRUE(waitForPublishers(topic, 2U));
+  reconcileFromGraph(forwarder);
+  ASSERT_TRUE(spinUntil([&]() { return publisher->get_subscription_count() == 1U; }));
+
+  publisher.reset();
+  ASSERT_TRUE(waitForPublishers(topic, 1U));
+  EXPECT_TRUE(forwarder.reapExpiredSubscriptions());
+  EXPECT_EQ(node_->count_subscribers(topic), 0U);
+
+  publisher = source->create_publisher<Message>(topic, 10);
+  ASSERT_TRUE(waitForPublishers(topic, 2U));
+  EXPECT_FALSE(forwarder.reapExpiredSubscriptions());
+  EXPECT_TRUE(spinUntil([&]() { return publisher->get_subscription_count() == 1U; }));
 }
 
 TEST_F(TopicForwarderTest, SubscriptionIsRemovedAfterPublisherGracePeriod) {

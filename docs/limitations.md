@@ -29,9 +29,14 @@ If this is a limitation of your ability to use ROS Portal, please raise an issue
 
 ## Audio Tracks
 
-No ROS2 message type is currently mapped to a LiveKit audio track. Candidate
-types include `audio_common_msgs/msg/AudioData` and raw PCM topics. ROS Portal
-unsubscribes from remote audio tracks, so it does not receive or decode them.
+- Native audio routes accept `RawAudio` with `pcm-s16` or
+  `CompressedAudio` with `opus`. Raw outbound PCM is mono at 16 or 48 kHz.
+  Opus input is decoded to 48 kHz mono. The pinned LiveKit C++ SDK also
+  decodes incoming tracks to 48 kHz mono.
+- A ROS output topic carries one incoming audio track. Use distinct topic names
+  or `preserve_id` for multiple participants.
+- Received audio timestamps use the receiver's ROS clock.
+
 
 ## ROS Distributions
 

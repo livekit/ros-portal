@@ -136,8 +136,8 @@ std::vector<std::string> outgoingTopicPatterns(const std::vector<ros_portal_conf
   patterns.reserve(topics.size());
 
   for (const auto& topic_config : topics) {
-    if (topic_config.latched) {
-      continue; // handled by LatchedTopicForwarder, not the DataTrack path
+    if (topic_config.latched || topic_config.audio) {
+      continue; // routed separately from DataTrack topics
     }
     if (topic_config.direction == ros_portal_config::Direction::Out ||
         topic_config.direction == ros_portal_config::Direction::Bidirectional) {
@@ -153,8 +153,8 @@ std::vector<std::string> incomingTopicPatterns(const std::vector<ros_portal_conf
   patterns.reserve(topics.size());
 
   for (const auto& topic_config : topics) {
-    if (topic_config.latched) {
-      continue; // handled by LatchedTopicForwarder, not the DataTrack path
+    if (topic_config.latched || topic_config.audio) {
+      continue; // routed separately from DataTrack topics
     }
     if (topic_config.direction == ros_portal_config::Direction::In ||
         topic_config.direction == ros_portal_config::Direction::Bidirectional) {
@@ -171,7 +171,7 @@ std::vector<std::string> preserveIdTopicPatterns(const std::vector<ros_portal_co
   for (const auto& topic_config : topics) {
     const bool inbound = topic_config.direction == ros_portal_config::Direction::In ||
                          topic_config.direction == ros_portal_config::Direction::Bidirectional;
-    if (inbound && topic_config.preserve_id) {
+    if (inbound && topic_config.preserve_id && !topic_config.audio) {
       patterns.push_back(topic_config.topic);
     }
   }

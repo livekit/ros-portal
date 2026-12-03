@@ -20,7 +20,7 @@
 # ROS Portal
 
 ROS Portal connects a ROS 2 graph to other LiveKit participants (ROS 2 or not)
-through LiveKit's real-time network, enabling access to a ROS graph from
+through LiveKit's real-time network, enabling access to your ROS 2 robot over the internet from
 anywhere in the world. It forwards configured ROS topics as schema-described
 [LiveKit DataTracks](https://docs.livekit.io/transport/data/data-tracks/),
 republishes allowed remote tracks back into ROS, forwards configured service
@@ -107,16 +107,15 @@ without exposing DDS across networks.
 Other package READMEs under `src/` document package-specific setup, fixtures,
 and examples.
 
-## Robots
-
-Complete robot stacks that consume ROS Portal live in their own repositories, so
-that hardware-specific drivers, launch trees, and container images stay out of
-this one:
+## Robots and Use Cases
+The following are complete robot stacks that consume ROS Portal as well as example use cases for ROS Portal.
 
 - [`cobra_flex_ros`](https://github.com/livekit-examples/cobra_flex_ros):
   teleoperation for the Waveshare Cobra Flex rover.
 - [`waver_ros`](https://github.com/livekit-examples/waver_ros): teleoperation and
   autonomous navigation for the 4-wheeled Waveshare WAVE ROVER on a Raspberry Pi.
+- [`remote_ros_slam`](https://github.com/livekit-examples/remote_ros_slam): offload perception (SLAM and scene reconstruction) to a remote GPU.
+- coming soon: a voice assistant that can give insights into your ROS 2 robot!
 
 <!--BEGIN_REPO_NAV-->
 <br/><table>

@@ -38,6 +38,9 @@ Inspect results with:
 colcon test-result --verbose
 ```
 
+For application-level round-trip latency across remote access paths, see the
+[transport latency benchmark](../benchmarks/transport_latency/README.md).
+
 ### Image Intra-process Communication Boundary Tests
 
 The `PortalIntraProcessCommsE2E` cases in

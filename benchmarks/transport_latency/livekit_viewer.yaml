@@ -1,0 +1,7 @@
+ros_portal:
+  version: "0.0.1"
+  topics:
+    - topic: "/transport_benchmark/ping"
+      direction: "out"
+    - topic: "/transport_benchmark/pong"
+      direction: "in"

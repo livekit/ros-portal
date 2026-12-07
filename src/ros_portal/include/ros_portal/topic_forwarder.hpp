@@ -153,19 +153,11 @@ public:
     std::function<void(const livekit::VideoFrame&, const VideoFrameStamp&)> capture_frame;
   };
 
-  /// @brief Configuration for one inbound video topic, matched by exact name.
-  struct IncomingVideoTopic {
+  /// @brief Configuration for one inbound video or audio topic, matched by exact name.
+  struct IncomingMediaTopic {
     /// @brief Prefix the republished ROS topic with the sender identity
     /// (config `preserve_id: true`).
     bool preserve_id{false};
-  };
-
-  /// @brief Direction and naming for an explicitly configured audio topic.
-  struct AudioRoute {
-    bool inbound{false};
-    bool outbound{false};
-    bool preserve_id{false};
-    bool output_opus{false};
   };
 
   /// @brief Topic forwarding options derived from ROS Portal configuration.
@@ -174,12 +166,11 @@ public:
     std::vector<std::regex> outgoing_topic_patterns;
     /// @brief Regex patterns for LiveKit data tracks republished on ROS.
     std::vector<std::regex> incoming_topic_patterns;
-    /// @brief LiveKit video tracks republished on ROS as
-    /// `sensor_msgs/CompressedImage`, keyed by normalized track name. Video
-    /// tracks match by exact name only, never by regex.
-    std::unordered_map<std::string, IncomingVideoTopic> incoming_video_topics;
-    /// @brief Audio routes keyed by normalized literal ROS topic name.
-    std::unordered_map<std::string, AudioRoute> audio_routes;
+    /// @brief LiveKit video and audio tracks republished on ROS, keyed by
+    /// normalized track name. Video becomes `sensor_msgs/CompressedImage` and
+    /// audio becomes `foxglove_msgs/RawAudio`. Media tracks match by exact
+    /// name only, never by regex.
+    std::unordered_map<std::string, IncomingMediaTopic> incoming_media_topics;
     /// @brief Regex patterns for inbound tracks whose republished ROS topic
     /// name is prefixed with the publishing participant's sanitized identity
     /// (config `preserve_id: true`).
@@ -296,7 +287,7 @@ public:
   /// @brief Stop republishing a remote LiveKit video track by SID.
   void onVideoTrackUnsubscribed(const std::string& sid);
 
-  /// @brief Admit an explicitly configured remote audio track.
+  /// @brief Admit a remote audio track whose name exactly matches an inbound topic entry.
   /// The room owner serializes admission and unsubscription callbacks.
   bool onAudioTrackSubscribed(const std::shared_ptr<livekit::Track>& track, const std::string& publisher_identity,
                               const std::shared_ptr<livekit::RemoteTrackPublication>& publication);
@@ -359,7 +350,7 @@ private:
   void stopAudioTracks();
   /// @brief Pause or resume inbound audio according to ROS demand.
   void updateInboundAudioDemand();
-  /// @brief Check whether a configured route or active audio reader owns a ROS topic.
+  /// @brief Check whether an active inbound audio reader owns a ROS topic.
   bool isReservedAudioTopic(const std::string& topic);
   /// @brief Check whether a sample originated from an audio reader.
   bool isInboundAudioPublication(const rmw_gid_t& gid);
@@ -589,6 +580,8 @@ private:
   std::unordered_map<std::string, std::shared_ptr<ImageTopicState>> image_topic_states_;
   /// @brief Outbound audio state protected by outbound_topics_mutex_.
   std::unordered_map<std::string, std::shared_ptr<OutboundAudioTrack>> outbound_audio_tracks_;
+  /// @brief Outbound-matched Foxglove audio topics, kept after a reap so a returning source resubscribes.
+  std::unordered_set<std::string> outbound_audio_topics_;
   /// @brief Protects admitted audio readers and their recently retired writer GIDs.
   std::mutex inbound_audio_mutex_;
   std::unordered_map<std::string, std::shared_ptr<InboundAudioTrack>> inbound_audio_tracks_;

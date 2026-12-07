@@ -792,54 +792,10 @@ TEST(ConfigParserTest, ParsesMalformedFileThrowsConfigError) {
   std::remove(path.string().c_str());
 }
 
-TEST(ConfigParserTest, ParsesExplicitAudioAndKeepsDataAsDefault) {
-  const auto config = parse(R"(
-ros_portal:
-  version: "0.0.1"
-  topics:
-    - topic: "/robot/mic"
-      direction: bidirectional
-      audio: true
-    - topic: ".*"
-      direction: out
-)");
-  ASSERT_EQ(config.topics.size(), 2U);
-  EXPECT_TRUE(config.topics[0].audio);
-  EXPECT_FALSE(config.topics[1].audio);
-}
-
-TEST(ConfigParserTest, AudioOutputDefaultsToRawAndAcceptsOpus) {
-  const auto config = parse(R"(
-ros_portal:
-  version: "0.0.1"
-  topics:
-    - topic: "/raw"
-      direction: in
-      audio: true
-    - topic: "/opus"
-      direction: bidirectional
-      audio: true
-      audio_output: opus
-)");
-  ASSERT_EQ(config.topics.size(), 2U);
-  EXPECT_EQ(config.topics[0].audio_output, AudioOutput::Raw);
-  EXPECT_EQ(config.topics[1].audio_output, AudioOutput::Opus);
-}
-
-TEST(ConfigParserTest, RequiresInboundAudioRouteForAudioOutput) {
-  const std::string yaml = "ros_portal:\n  version: '0.0.1'\n  topics:\n    - topic: /mic\n      audio_output: opus\n";
-  expectInvalid(yaml + "      direction: in\n", "audio_output without audio: true");
-  expectInvalid(yaml + "      direction: out\n      audio: true\n", "audio_output with direction: out");
-}
-
-TEST(ConfigParserTest, RejectsConflictingAudioRoutes) {
-  const std::string prefix = "ros_portal:\n  version: '0.0.1'\n  topics:\n    - direction: out\n      audio: true\n";
-  expectInvalid(prefix + "      topic: '/mic/.*'\n", "literal ROS audio topic");
-  const auto audio = prefix + "      topic: /mic\n";
-  for (const auto* option : {"latched: true", "encoding: ros2msg", "max_rate_hz: 1"}) {
-    expectInvalid(audio + "      " + option + "\n", "audio topic without");
-  }
-  expectInvalid(audio + "    - topic: mic\n      direction: in\n", "unique audio topic route");
+TEST(ConfigParserTest, RejectsRemovedAudioFields) {
+  const std::string yaml = "ros_portal:\n  version: '0.0.1'\n  topics:\n    - topic: /mic\n      direction: in\n";
+  expectInvalid(yaml + "      audio: true\n", "unknown field 'audio'");
+  expectInvalid(yaml + "      audio_output: opus\n", "unknown field 'audio_output'");
 }
 
 TEST(ConfigParserTest, ConvertsDirectionToString) {

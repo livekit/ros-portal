@@ -123,7 +123,7 @@ TEST(ConfigMappingTest, IncomingVideoTopicsUseExactInboundNames) {
   topics.push_back(latched);
 
   const auto options = topicForwarderOptions(topics, false, 1, 10, {}, testLogger());
-  const auto& video_topics = options.incoming_video_topics;
+  const auto& video_topics = options.incoming_media_topics;
 
   // Inbound and bidirectional entries, normalized but never expanded as regex.
   EXPECT_EQ(video_topics.size(), 4U);
@@ -135,26 +135,6 @@ TEST(ConfigMappingTest, IncomingVideoTopicsUseExactInboundNames) {
   EXPECT_FALSE(video_topics.at("/front_cam/image_raw").preserve_id);
   EXPECT_EQ(video_topics.count("/outbound_cam"), 0U);
   EXPECT_EQ(video_topics.count("/map"), 0U);
-}
-
-TEST(ConfigMappingTest, AudioRoutesUseExactNamesAndPreserveDirectionAndIdentity) {
-  bc::TopicConfig receive = makeTopic("operator/mic", bc::Direction::In);
-  receive.preserve_id = true;
-  receive.audio = true;
-  bc::TopicConfig send = makeTopic("/robot/mic", bc::Direction::Out);
-  send.audio = true;
-  send.enable_ros_topic_stats = true;
-  const auto options = topicForwarderOptions({receive, send}, false, 1, 10, {}, testLogger());
-  EXPECT_TRUE(options.incoming_video_topics.empty());
-  EXPECT_TRUE(options.incoming_topic_patterns.empty());
-  EXPECT_TRUE(options.outgoing_topic_patterns.empty());
-  ASSERT_EQ(options.audio_routes.size(), 2U);
-  const auto& in = options.audio_routes.at("/operator/mic");
-  EXPECT_TRUE(in.inbound);
-  EXPECT_FALSE(in.outbound);
-  EXPECT_TRUE(in.preserve_id);
-  EXPECT_TRUE(options.audio_routes.at("/robot/mic").outbound);
-  EXPECT_TRUE(matchesAnyPattern("/robot/mic", options.ros_topic_stats_topic_patterns));
 }
 
 TEST(ConfigMappingTest, LatchedTopicsAreSplitOffFromDataTrackPatterns) {

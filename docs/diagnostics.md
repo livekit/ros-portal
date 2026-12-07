@@ -202,7 +202,7 @@ inbound reader thread has stopped.
 | `inbound.audio_tracks` | Number of admitted native audio tracks with ROS publishers. |
 | `inbound.audio_tracks_paused` | Number of admitted audio tracks with delivery paused for lack of ROS subscribers. |
 | `inbound.audio_readers_alive` | Number of admitted audio readers that are running. |
-| `inbound.audio_stream_failures` | Cumulative audio admission, demand, frame validation, Opus encoding, stream, and ROS publication errors. |
+| `inbound.audio_stream_failures` | Cumulative audio admission, demand, frame validation, stream, and ROS publication errors. |
 | `outbound.audio_tracks` | Number of successfully published native audio tracks. |
 | `outbound.audio_rejected_frames` | Cumulative Foxglove audio chunks rejected for invalid samples, packet data, size, or format. |
 | `outbound.audio_queue_drops` | Cumulative outbound queue overflows that dropped older PCM. |

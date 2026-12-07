@@ -22,8 +22,8 @@ ROS Portal is implemented as a single ROS2 node (`RosPortal`) that:
    aggregated from all active publishers.
 5. Uses a typed subscription for `sensor_msgs/msg/Image` topics so frames can be
    pushed into a LiveKit video track.
-6. Uses typed subscriptions for Foxglove `RawAudio` and `CompressedAudio` on
-   explicit audio routes. A bounded worker assembles PCM and publishes a native audio track.
+6. Uses typed subscriptions for outbound Foxglove `RawAudio` and
+   `CompressedAudio` topics. A bounded worker assembles PCM and publishes a native audio track.
 7. Uses `rclcpp::GenericSubscription` for other topics and forwards raw
    CDR-serialized bytes over a
    [LiveKit DataTrack](https://docs.livekit.io/transport/data/data-tracks/) with
@@ -69,7 +69,7 @@ timeout is derived from the grace period and is not configurable.
 | ROS2 message type | LiveKit track type | Wire format | Behavior |
 | --- | --- | --- | --- |
 | `sensor_msgs/msg/Image` | Video track | RGBA pixels | A `livekit::VideoSource` and `livekit::LocalVideoTrack` are created lazily on the first received frame. Each callback converts the image to RGBA and pushes the frame through `VideoSource::captureFrame()`. Supported encodings are `rgba8`, `rgb8`, `bgr8`, `bgra8`, and `mono8`. |
-| Foxglove `RawAudio` or `CompressedAudio` with `audio: true` | AudioTrack | Interleaved signed 16-bit PCM at the SDK boundary | A worker assembles and paces 10 ms frames for a lazily published `livekit::LocalAudioTrack`. A bounded `livekit::AudioStream` reader publishes PCM or re-encodes Opus for ROS. |
+| Foxglove `RawAudio` or `CompressedAudio` | AudioTrack | Interleaved signed 16-bit PCM at the SDK boundary | A worker assembles and paces 10 ms frames for a lazily published `livekit::LocalAudioTrack`. A bounded `livekit::AudioStream` reader publishes `RawAudio` PCM for ROS. |
 | Other types | [DataTrack](https://docs.livekit.io/transport/data/data-tracks/) | ROS 2 CDR | A generic subscription is created using the type string discovered from the ROS graph. Incoming serialized message buffers are pushed verbatim onto a `livekit::LocalDataTrack`. |
 
 The data-track payload is the unmodified CDR byte stream produced by the

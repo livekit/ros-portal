@@ -29,10 +29,20 @@ If this is a limitation of your ability to use ROS Portal, please raise an issue
 
 ## Audio Tracks
 
-- Native audio routes accept `RawAudio` with `pcm-s16` or
-  `CompressedAudio` with `opus`. Raw outbound PCM is mono at 16 or 48 kHz.
-  Opus input is decoded to 48 kHz mono. The pinned LiveKit C++ SDK also
+- Only `foxglove_msgs/msg/RawAudio` and `foxglove_msgs/msg/CompressedAudio`
+  topics are sent as audio tracks. Other audio message types use a data track.
+- Every outbound topic of these two types becomes an audio track, including
+  topics matched by a regex such as `.*`. You cannot send them as data tracks.
+- Outbound `RawAudio` must be `pcm-s16` mono at 16 or 48 kHz. Outbound
+  `CompressedAudio` must be `opus`, with one packet per message. ROS Portal
+  drops other messages and logs a throttled error.
+- The sample rate of an outbound topic is fixed by its first message. If the
+  rate changes, restart the node.
+- Opus input is decoded to 48 kHz mono. The pinned LiveKit C++ SDK also
   decodes incoming tracks to 48 kHz mono.
+- Inbound audio is published only as `RawAudio` with `pcm-s16`. ROS Portal
+  does not publish `CompressedAudio`.
+- Inbound audio tracks match configured topics by exact name, not by regex.
 - A ROS output topic carries one incoming audio track. Use distinct topic names
   or `preserve_id` for multiple participants.
 - Received audio timestamps use the receiver's ROS clock.

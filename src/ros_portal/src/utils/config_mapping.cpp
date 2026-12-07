@@ -63,24 +63,24 @@ std::unordered_map<std::string, OutboundEncoding> outboundEncodings(
 }
 
 /// @brief Collect inbound/bidirectional non-latched topics that may receive
-/// LiveKit video tracks, keyed by normalized literal topic name. Video tracks
-/// match by exact name, so regex metacharacters in `topic` are not expanded.
-std::unordered_map<std::string, TopicForwarder::IncomingVideoTopic> incomingVideoTopics(
+/// LiveKit video or audio tracks, keyed by normalized literal topic name. Media
+/// tracks match by exact name, so regex metacharacters in `topic` are not expanded.
+std::unordered_map<std::string, TopicForwarder::IncomingMediaTopic> incomingMediaTopics(
     const std::vector<ros_portal_config::TopicConfig>& topics) {
-  std::unordered_map<std::string, TopicForwarder::IncomingVideoTopic> video_topics;
+  std::unordered_map<std::string, TopicForwarder::IncomingMediaTopic> media_topics;
   for (const auto& topic_config : topics) {
     const bool inbound = topic_config.direction == ros_portal_config::Direction::In ||
                          topic_config.direction == ros_portal_config::Direction::Bidirectional;
-    if (!inbound || topic_config.latched || topic_config.audio) {
+    if (!inbound || topic_config.latched) {
       continue;
     }
     const auto normalized_topic_name = normalizeTrackTopicName(topic_config.topic);
     if (!normalized_topic_name.has_value()) {
       continue;
     }
-    video_topics.emplace(*normalized_topic_name, TopicForwarder::IncomingVideoTopic{topic_config.preserve_id});
+    media_topics.emplace(*normalized_topic_name, TopicForwarder::IncomingMediaTopic{topic_config.preserve_id});
   }
-  return video_topics;
+  return media_topics;
 }
 
 /// @brief Collect configured DataTrack topic patterns that enable ROS topic
@@ -93,13 +93,7 @@ std::vector<std::string> rosTopicStatsPatterns(const std::vector<ros_portal_conf
     const bool outbound = topic_config.direction == ros_portal_config::Direction::Out ||
                           topic_config.direction == ros_portal_config::Direction::Bidirectional;
     if (outbound && !topic_config.latched && (enable_all_ros_topic_stats || topic_config.enable_ros_topic_stats)) {
-      if (topic_config.audio) {
-        if (const auto name = normalizeTrackTopicName(topic_config.topic)) {
-          patterns.push_back(*name);
-        }
-      } else {
-        patterns.push_back(topic_config.topic);
-      }
+      patterns.push_back(topic_config.topic);
     }
   }
   return patterns;
@@ -115,17 +109,7 @@ TopicForwarder::Options topicForwarderOptions(const std::vector<ros_portal_confi
   TopicForwarder::Options options;
   options.outgoing_topic_patterns = compileAndLog(outgoingTopicPatterns(topics), logger);
   options.incoming_topic_patterns = compileAndLog(incomingTopicPatterns(topics), logger);
-  options.incoming_video_topics = incomingVideoTopics(topics);
-  for (const auto& topic : topics) {
-    if (topic.audio) {
-      if (const auto name = normalizeTrackTopicName(topic.topic)) {
-        options.audio_routes.emplace(
-            *name, TopicForwarder::AudioRoute{topic.direction != ros_portal_config::Direction::Out,
-                                              topic.direction != ros_portal_config::Direction::In, topic.preserve_id,
-                                              topic.audio_output == ros_portal_config::AudioOutput::Opus});
-      }
-    }
-  }
+  options.incoming_media_topics = incomingMediaTopics(topics);
   options.preserve_id_topic_patterns = compileAndLog(preserveIdTopicPatterns(topics), logger);
   options.best_effort_qos_topic_patterns = compileAndLog(best_effort_qos_topics, logger);
   options.ros_topic_stats_topic_patterns =

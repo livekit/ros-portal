@@ -36,9 +36,7 @@ using SteadyClock = std::chrono::steady_clock;
 constexpr std::size_t kRetiredAudioGidCapacity = 128U;
 constexpr auto kAudioPublishRetry = std::chrono::seconds(1);
 constexpr int kOpusRate = 48000;
-constexpr std::size_t kOpusFrameSamples = kOpusRate / 50;
 constexpr std::size_t kMaxOpusInputBytes = 16'384U;
-constexpr std::size_t kOpusOutputBytes = 4000U;
 } // namespace
 
 OutboundAudioTrack::OutboundAudioTrack(std::string topic, TopicForwarder::PublishAudioTrack publish,
@@ -282,25 +280,11 @@ void InboundAudioTrack::updateDemand() {
 void InboundAudioTrack::run() {
   const utils::ReaderAliveGuard alive(alive_);
   try {
-    const auto* opus_publisher = std::get_if<OpusPublisher::SharedPtr>(&publisher_);
-    std::unique_ptr<OpusEncoder, decltype(&opus_encoder_destroy)> encoder(nullptr, opus_encoder_destroy);
-    if (opus_publisher) {
-      encoder.reset(opus_encoder_create(kOpusRate, kOutboundAudioChannels, OPUS_APPLICATION_AUDIO, nullptr));
-      if (!encoder) {
-        throw std::runtime_error("cannot create the Opus encoder");
-      }
-    }
     foxglove_msgs::msg::RawAudio raw;
     raw.format = "pcm-s16";
-    foxglove_msgs::msg::CompressedAudio compressed;
-    compressed.format = "opus";
-    std::array<std::int16_t, kOpusFrameSamples> pending{};
-    std::size_t filled = 0;
-    SteadyClock::time_point last_frame{};
     livekit::AudioFrameEvent event;
     while (!stopped_.load() && stream_->read(event)) {
       if (stopped_.load() || !available_() || paused_.load() || !wanted_.load()) {
-        filled = 0;
         continue;
       }
       const auto& frame = event.frame;
@@ -309,50 +293,11 @@ void InboundAudioTrack::run() {
         ++failures_;
         continue;
       }
-      const auto stamp = clock_->now();
-      if (!opus_publisher) {
-        raw.timestamp = stamp;
-        raw.sample_rate = static_cast<std::uint32_t>(frame.sampleRate());
-        raw.number_of_channels = static_cast<std::uint32_t>(frame.numChannels());
-        writePcm16(frame.data(), raw.data);
-        std::get<RawPublisher::SharedPtr>(publisher_)->publish(raw);
-        continue;
-      }
-      if (frame.sampleRate() != kOpusRate || frame.numChannels() != kOutboundAudioChannels) {
-        ++failures_;
-        filled = 0;
-        continue;
-      }
-      const auto now = SteadyClock::now();
-      if (now - last_frame > kAudioQueueDuration) {
-        filled = 0;
-        (void)opus_encoder_ctl(encoder.get(), OPUS_RESET_STATE);
-      }
-      last_frame = now;
-      for (std::size_t offset = 0; offset < frame.data().size();) {
-        if (filled == 0U) {
-          const auto offset_seconds = static_cast<double>(offset) / kOpusRate;
-          compressed.timestamp = stamp + rclcpp::Duration::from_seconds(offset_seconds);
-        }
-        const auto count = std::min(pending.size() - filled, frame.data().size() - offset);
-        std::copy_n(frame.data().data() + offset, count, pending.data() + filled);
-        offset += count;
-        filled += count;
-        if (filled == pending.size()) {
-          compressed.data.resize(kOpusOutputBytes);
-          const int bytes = opus_encode(encoder.get(), pending.data(), static_cast<int>(pending.size()),
-                                        compressed.data.data(), static_cast<opus_int32>(compressed.data.size()));
-          filled = 0;
-          if (bytes <= 0) {
-            ++failures_;
-            RCLCPP_WARN_THROTTLE(logger_, *clock_, 5000, "Opus encoding failed for '%s': %s", route_.topic.c_str(),
-                                 opus_strerror(bytes));
-            continue;
-          }
-          compressed.data.resize(static_cast<std::size_t>(bytes));
-          (*opus_publisher)->publish(compressed);
-        }
-      }
+      raw.timestamp = clock_->now();
+      raw.sample_rate = static_cast<std::uint32_t>(frame.sampleRate());
+      raw.number_of_channels = static_cast<std::uint32_t>(frame.numChannels());
+      writePcm16(frame.data(), raw.data);
+      publisher_->publish(raw);
     }
   } catch (const std::exception& error) {
     ++failures_;
@@ -386,8 +331,10 @@ void TopicForwarder::createAudioSubscriber(const std::string& topic_name, std::s
       switch (current->enqueue(message)) {
         case AudioPcmQueue::PushResult::Invalid:
           ++audio_rejected_;
-          RCLCPP_WARN_THROTTLE(logger_, *clock_, 5000, "Rejected invalid or unsupported Foxglove audio on '%s'",
-                               topic_name.c_str());
+          RCLCPP_ERROR_THROTTLE(logger_, *clock_, 5000,
+                                "Rejected Foxglove audio on '%s': RawAudio must be pcm-s16 mono at 16 or 48 kHz, "
+                                "CompressedAudio must be one opus packet per message",
+                                topic_name.c_str());
           break;
         case AudioPcmQueue::PushResult::Overflow:
           ++audio_dropped_;
@@ -422,14 +369,16 @@ void TopicForwarder::createAudioSubscriber(const std::string& topic_name, std::s
 }
 
 void TopicForwarder::refreshAudioPublishers() {
-  if (options_.audio_routes.empty() || !livekit_methods_.is_room_available()) {
+  if (!livekit_methods_.is_room_available()) {
     return;
   }
+  std::vector<std::string> topics;
+  {
+    const std::lock_guard<std::mutex> lock(outbound_topics_mutex_);
+    topics.assign(outbound_audio_topics_.begin(), outbound_audio_topics_.end());
+  }
   const auto now = SteadyClock::now();
-  for (const auto& [topic, route] : options_.audio_routes) {
-    if (!route.outbound) {
-      continue;
-    }
+  for (const auto& topic : topics) {
     const auto endpoints = node_interfaces_.node_graph->get_publishers_info_by_topic(topic);
     const auto is_source = [&](const auto& endpoint) {
       return isAudioMessageType(endpoint.topic_type()) &&
@@ -481,12 +430,6 @@ void TopicForwarder::onAudioTrackUnsubscribed(const std::string& sid) {
 }
 
 bool TopicForwarder::isReservedAudioTopic(const std::string& topic) {
-  if (options_.audio_routes.empty()) {
-    return false;
-  }
-  if (options_.audio_routes.count(topic) != 0U) {
-    return true;
-  }
   const std::lock_guard<std::mutex> lock(inbound_audio_mutex_);
   return std::any_of(inbound_audio_tracks_.begin(), inbound_audio_tracks_.end(),
                      [&topic](const auto& entry) { return entry.second->topic() == topic; });

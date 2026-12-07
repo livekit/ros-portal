@@ -22,7 +22,6 @@
 #include <condition_variable>
 #include <foxglove_msgs/msg/compressed_audio.hpp>
 #include <foxglove_msgs/msg/raw_audio.hpp>
-#include <variant>
 
 #include "audio_pcm.hpp"
 #include "ros_portal/topic_forwarder.hpp"
@@ -83,9 +82,7 @@ using AudioWriterGid = std::array<std::uint8_t, RMW_GID_STORAGE_SIZE>;
 /// @brief One decoded remote audio stream and its typed ROS publisher.
 class InboundAudioTrack {
 public:
-  using RawPublisher = rclcpp::Publisher<foxglove_msgs::msg::RawAudio>;
-  using OpusPublisher = rclcpp::Publisher<foxglove_msgs::msg::CompressedAudio>;
-  using Publisher = std::variant<RawPublisher::SharedPtr, OpusPublisher::SharedPtr>;
+  using Publisher = rclcpp::Publisher<foxglove_msgs::msg::RawAudio>::SharedPtr;
 
   /// @brief Identify the incoming track and its resolved ROS output.
   struct Route {

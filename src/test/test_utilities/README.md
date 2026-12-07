@@ -83,4 +83,4 @@ ffmpeg -nostdin -f avfoundation -i :default -ac 1 -ar 16000 -f s16le - \
 The node stops when ffmpeg stops.
 
 To send the audio to LiveKit, add the topic to the ROS Portal configuration
-with `audio: true`. See [Audio tracks](../../../docs/configuration.md#audio-tracks).
+as an `out` or `bidirectional` topic. See [Audio tracks](../../../docs/configuration.md#audio-tracks).

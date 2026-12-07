@@ -55,7 +55,7 @@ success: true
 message: 'state is: True'
 ```
 
-See [ROS2 CLI calls](../../docs/ros2_cli_calls.md) for the
+See [ROS2 CLI calls](../../../docs/ros2_cli_calls.md) for the
 full `ros2 service call` proxy reference.
 
 ## Microphone publisher

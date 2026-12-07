@@ -133,8 +133,6 @@ AudioPcmQueue::PushResult AudioPcmQueue::push(int rate, int channels, const std:
     const auto excess = samples_.size() + samples.size() - capacity;
     const auto to_drop = std::min(samples_.size(), ((excess + frame_size_ - 1) / frame_size_) * frame_size_);
     samples_.erase(samples_.begin(), samples_.begin() + static_cast<std::ptrdiff_t>(to_drop));
-    // A discontinuity also invalidates any old incomplete frame.
-    samples_.resize(samples_.size() - samples_.size() % frame_size_);
   }
   samples_.insert(samples_.end(), samples.begin(), samples.end());
   return overflow ? PushResult::Overflow : PushResult::Accepted;

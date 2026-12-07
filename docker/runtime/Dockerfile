@@ -58,7 +58,7 @@ RUN set -eu; \
     fi; \
     chmod 0755 /usr/local/bin/ros-portal-entrypoint.sh; \
     DEBIAN_FRONTEND=noninteractive \
-      sh /tmp/apt-retry.sh install -y --no-install-recommends gstreamer1.0-x libopus-dev /tmp/ros-portal.deb; \
+      sh /tmp/apt-retry.sh install -y --no-install-recommends gstreamer1.0-x /tmp/ros-portal.deb; \
     dpkg-query --show --showformat='${Status}\n' "${expected_package}" \
       | grep -qx "install ok installed"; \
     rm -f /tmp/ros-portal.deb /tmp/apt-retry.sh; \

@@ -33,13 +33,15 @@ using SteadyClock = std::chrono::steady_clock;
 constexpr std::size_t kRetiredAudioGidCapacity = 128U;
 const char* rejectReason(std::string_view type) {
   if (type == kCompressedAudioMsgType) {
-    return "CompressedAudio must be one opus packet per message";
+    return "CompressedAudio must be one opus packet of at most 100 ms per message";
   }
   if (isAudioCommonMessageType(type)) {
     return "AudioData needs a sibling audio_info AudioInfo with coding_format wave or mp3, a sample_format of "
-           "S8, U8, S16LE, S16BE, S24LE, S32LE or F32LE, and 8 to 48 kHz in 100 Hz steps";
+           "S8, U8, S16LE, S16BE, S24LE, S32LE or F32LE, 8 to 48 kHz in 100 Hz steps, an unchanged rate, and at "
+           "most 100 ms per message";
   }
-  return "RawAudio must be pcm-s16 at 8 to 48 kHz in 100 Hz steps";
+  return "RawAudio must be pcm-s16 at 8 to 48 kHz in 100 Hz steps, at an unchanged rate, with at most 100 ms per "
+         "message";
 }
 
 template <typename Message>
@@ -119,7 +121,7 @@ void TopicForwarder::createAudioSubscriber(const std::string& topic_name, std::s
                                                       livekit_methods_.is_room_available, logger_,
                                                       audio_publish_failures_, audio_capture_failures_, topic_type);
     rclcpp::SubscriptionOptions options;
-    options.callback_group = callback_group_;
+    options.callback_group = audio_callback_group_;
     if (!utils::isRosTopicStatisticsTopic(topic_name) &&
         utils::matchesAnyPattern(topic_name, options_.ros_topic_stats_topic_patterns)) {
       options.topic_stats_options.state = rclcpp::TopicStatisticsState::Enable;
@@ -149,7 +151,7 @@ void TopicForwarder::createAudioSubscriber(const std::string& topic_name, std::s
     if (isAudioCommonMessageType(topic_type)) {
       const auto info_topic = audioInfoTopic(topic_name);
       rclcpp::SubscriptionOptions info_options;
-      info_options.callback_group = callback_group_;
+      info_options.callback_group = audio_callback_group_;
       info_subscription = rclcpp::create_subscription<audio_common_msgs::msg::AudioInfo>(
           node_interfaces_.node_parameters, node_interfaces_.node_topics, info_topic, determineQoS(info_topic),
           [this, weak_track](const audio_common_msgs::msg::AudioInfo& info, const rclcpp::MessageInfo& message_info) {
@@ -220,7 +222,11 @@ void TopicForwarder::refreshAudioPublishers() {
       const std::lock_guard<std::mutex> lock(outbound_topics_mutex_);
       const auto subscription = subscriptions_.find(topic);
       if (subscription != subscriptions_.end()) {
-        const auto& track = outbound_audio_tracks_.at(topic);
+        const auto audio = outbound_audio_tracks_.find(topic);
+        if (audio == outbound_audio_tracks_.end()) {
+          continue; // A non-audio subscription took the topic after its audio route was reaped.
+        }
+        const auto& track = audio->second;
         auto& absent_since = subscription->second.publishers_absent_since;
         const bool has_source = std::any_of(endpoints.begin(), endpoints.end(), [&](const auto& endpoint) {
           return is_source(endpoint) && endpoint.topic_type() == track->rosType();

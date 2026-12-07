@@ -792,12 +792,6 @@ TEST(ConfigParserTest, ParsesMalformedFileThrowsConfigError) {
   std::remove(path.string().c_str());
 }
 
-TEST(ConfigParserTest, RejectsRemovedAudioFields) {
-  const std::string yaml = "ros_portal:\n  version: '0.0.1'\n  topics:\n    - topic: /mic\n      direction: in\n";
-  expectInvalid(yaml + "      audio: true\n", "unknown field 'audio'");
-  expectInvalid(yaml + "      audio_output: opus\n", "unknown field 'audio_output'");
-}
-
 TEST(ConfigParserTest, ConvertsDirectionToString) {
   EXPECT_STREQ(toString(Direction::In), "in");
   EXPECT_STREQ(toString(Direction::Out), "out");

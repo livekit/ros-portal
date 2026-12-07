@@ -79,9 +79,28 @@ inline constexpr const char* kRawAudioMsgType = "foxglove_msgs/msg/RawAudio";
 /// @brief ROS type string for compressed audio routed through LiveKit tracks.
 inline constexpr const char* kCompressedAudioMsgType = "foxglove_msgs/msg/CompressedAudio";
 
+/// @brief ROS type string for audio_common chunks described by a sibling AudioInfo topic.
+inline constexpr const char* kAudioDataMsgType = "audio_common_msgs/msg/AudioData";
+/// @brief ROS type string for stamped audio_common chunks described by a sibling AudioInfo topic.
+inline constexpr const char* kAudioDataStampedMsgType = "audio_common_msgs/msg/AudioDataStamped";
+/// @brief ROS type string for the audio_common format description.
+inline constexpr const char* kAudioInfoMsgType = "audio_common_msgs/msg/AudioInfo";
+
+/// @brief Return whether a ROS topic type carries audio_common chunks.
+inline bool isAudioCommonMessageType(std::string_view type) {
+  return type == kAudioDataMsgType || type == kAudioDataStampedMsgType;
+}
+
 /// @brief Return whether a ROS topic type can be routed as native audio.
 inline bool isAudioMessageType(std::string_view type) {
-  return type == kRawAudioMsgType || type == kCompressedAudioMsgType;
+  return type == kRawAudioMsgType || type == kCompressedAudioMsgType || isAudioCommonMessageType(type);
+}
+
+/// @brief Return the AudioInfo topic for an audio_common topic: `audio_info` in the same namespace.
+/// @param audio_topic Fully qualified audio topic, for example `/mic/audio`.
+/// @return The sibling info topic, for example `/mic/audio_info`.
+inline std::string audioInfoTopic(std::string_view audio_topic) {
+  return std::string(audio_topic.substr(0, audio_topic.rfind('/') + 1U)) + "audio_info";
 }
 
 /// @brief ROS type string for sensor image topics forwarded as video tracks.
@@ -488,6 +507,8 @@ private:
     rclcpp::SubscriptionBase::SharedPtr handle;
     /// @brief First observation of zero matched publishers for the topic.
     std::optional<std::chrono::steady_clock::time_point> publishers_absent_since;
+    /// @brief Sibling AudioInfo subscription for an audio_common topic.
+    rclcpp::SubscriptionBase::SharedPtr audio_info;
   };
 
   /// @brief Per-track state for inbound LiveKit-to-ROS data forwarding.

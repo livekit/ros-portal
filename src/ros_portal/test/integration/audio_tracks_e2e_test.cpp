@@ -24,6 +24,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <audio_common_msgs/msg/audio_data.hpp>
+#include <audio_common_msgs/msg/audio_info.hpp>
 #include <cmath>
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <foxglove_msgs/msg/compressed_audio.hpp>
@@ -130,7 +132,7 @@ TEST_F(RosPortalTestE2E, BridgesBidirectionalAudioWithoutReplayingRemoteSamples)
 }
 
 TEST_F(RosPortalTestE2E, BridgesFoxgloveOpusToRawAudio) {
-  initializeRuntime(kAudioTopic);
+  initializeRuntime(kAudioTopic, kAudioTopic, "/audio_probe_a", "/audio_probe_b");
   ASSERT_FALSE(HasFatalFailure());
 
   std::atomic<unsigned> valid_frames{0};
@@ -161,6 +163,52 @@ TEST_F(RosPortalTestE2E, BridgesFoxgloveOpusToRawAudio) {
       20ms);
   ASSERT_TRUE(waitFor([&]() { return valid_frames.load() >= 20; }, kMessageTimeout))
       << "Expected Opus input to arrive as a decoded 500 Hz mono tone";
+  EXPECT_EQ(robotANode()->count_publishers(kAudioTopic), 1U);
+}
+
+TEST_F(RosPortalTestE2E, BridgesAudioCommonWaveAndInfersTheInboundType) {
+  using AudioData = audio_common_msgs::msg::AudioData;
+  using AudioInfo = audio_common_msgs::msg::AudioInfo;
+  initializeRuntime(kAudioTopic, kAudioTopic, "/audio_probe_a", "/audio_probe_b");
+  ASSERT_FALSE(HasFatalFailure());
+
+  // An AudioData subscriber on B makes the receiver publish AudioData instead of RawAudio.
+  std::atomic<unsigned> valid_frames{0};
+  auto subscription = robotBNode()->create_subscription<AudioData>(kAudioTopic, 10, [&](const AudioData& chunk) {
+    std::vector<std::int16_t> pcm;
+    if (chunk.data.size() == 960U && readPcm16(chunk.data, pcm) && hasTone(pcm)) {
+      ++valid_frames;
+    }
+  });
+  std::atomic_bool received_info{false};
+  auto info_subscription = robotBNode()->create_subscription<AudioInfo>(
+      "/audio_info", rclcpp::QoS(rclcpp::KeepLast(1)).transient_local(), [&](const AudioInfo& info) {
+        received_info.store(info.sample_rate == 48000U && info.channels == 1U && info.sample_format == "S16LE" &&
+                            info.coding_format == "wave");
+      });
+
+  // Send 16 kHz stereo U8, as audio_capture can, so decoding and mixing are part of the path.
+  AudioInfo info;
+  info.channels = 2U;
+  info.sample_rate = 16000U;
+  info.sample_format = "U8";
+  info.coding_format = "wave";
+  auto info_publisher =
+      robotANode()->create_publisher<AudioInfo>("/audio_info", rclcpp::QoS(rclcpp::KeepLast(1)).transient_local());
+  info_publisher->publish(info);
+  auto publisher = robotANode()->create_publisher<AudioData>(kAudioTopic, 10);
+  ASSERT_TRUE(waitFor([&]() { return publisher->get_subscription_count() > 0; }, kGraphTimeout));
+  AudioData chunk;
+  for (const auto sample : tone(16000)) {
+    const auto value = static_cast<std::uint8_t>((sample >> 8) + 128);
+    chunk.data.insert(chunk.data.end(), {value, value});
+  }
+
+  ToneSource source([&]() { publisher->publish(chunk); });
+  ASSERT_TRUE(waitFor([&]() { return valid_frames.load() >= 20; }, kMessageTimeout))
+      << "Expected AudioData with a decoded 500 Hz tone";
+  EXPECT_TRUE(waitFor([&]() { return received_info.load(); }, kGraphTimeout))
+      << "Expected a latched AudioInfo for 48 kHz mono S16LE wave";
   EXPECT_EQ(robotANode()->count_publishers(kAudioTopic), 1U);
 }
 

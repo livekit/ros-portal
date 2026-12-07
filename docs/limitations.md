@@ -29,19 +29,34 @@ If this is a limitation of your ability to use ROS Portal, please raise an issue
 
 ## Audio Tracks
 
-- Only `foxglove_msgs/msg/RawAudio` and `foxglove_msgs/msg/CompressedAudio`
+- Only `foxglove_msgs/msg/RawAudio`, `foxglove_msgs/msg/CompressedAudio`,
+  `audio_common_msgs/msg/AudioData`, and `audio_common_msgs/msg/AudioDataStamped`
   topics are sent as audio tracks. Other audio message types use a data track.
-- Every outbound topic of these two types becomes an audio track, including
+- Every outbound topic of these types becomes an audio track, including
   topics matched by a regex such as `.*`. You cannot send them as data tracks.
-- Outbound `RawAudio` must be `pcm-s16` mono at 16 or 48 kHz. Outbound
-  `CompressedAudio` must be `opus`, with one packet per message. ROS Portal
-  drops other messages and logs a throttled error.
+- Outbound `RawAudio` must be `pcm-s16`. Outbound `CompressedAudio` must be
+  `opus`, with one packet per message. Outbound `audio_common_msgs` audio must
+  be `wave` or `mp3`. ROS Portal drops other messages and logs a throttled
+  error.
+- The outbound sample rate must be from 8 to 48 kHz in steps of 100 Hz. MP3
+  streams at 11.025 or 22.05 kHz are rejected.
+- ROS Portal averages all input channels to mono. Stereo is not sent.
 - The sample rate of an outbound topic is fixed by its first message. If the
   rate changes, restart the node.
+- `audio_common_msgs` audio uses the AudioInfo on `audio_info` in the same
+  namespace. All audio topics in one namespace share that AudioInfo. Chunks
+  that arrive before the first AudioInfo are dropped.
+- ROS Portal holds each MP3 frame until the next frame header arrives. This
+  adds one frame of latency, about 26 to 72 ms.
 - Opus input is decoded to 48 kHz mono. The pinned LiveKit C++ SDK also
   decodes incoming tracks to 48 kHz mono.
-- Inbound audio is published only as `RawAudio` with `pcm-s16`. ROS Portal
-  does not publish `CompressedAudio`.
+- Inbound audio is published as `RawAudio` with `pcm-s16`, or as
+  `audio_common_msgs` `wave` `S16LE` audio. ROS Portal does not publish
+  `CompressedAudio` or MP3.
+- ROS Portal selects the inbound output type once, when it admits the track.
+  Start an `AudioData` or `AudioDataStamped` subscriber before the remote
+  track arrives. If you start it later, ROS Portal publishes `RawAudio` and
+  ignores the new subscriber.
 - Inbound audio tracks match configured topics by exact name, not by regex.
 - A ROS output topic carries one incoming audio track. Use distinct topic names
   or `preserve_id` for multiple participants.

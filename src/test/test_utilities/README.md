@@ -60,27 +60,34 @@ full `ros2 service call` proxy reference.
 
 ## Microphone publisher
 
-[`scripts/microphone_publisher.py`](./scripts/microphone_publisher.py) reads
-16 kHz mono `s16le` PCM from a FIFO and publishes it as
-`foxglove_msgs/msg/RawAudio`. A FIFO is a named pipe in the file system.
-ffmpeg on the macOS host captures the microphone and writes to the FIFO in the
-container.
+The [microphone publisher](./scripts/microphone_publisher.py) reads audio from
+a named pipe in the container. A named pipe, or FIFO, passes data between two
+processes. The publisher sends `foxglove_msgs/msg/RawAudio` on
+`/audio/microphone` by default.
+
+In the ROS container where you built and sourced `test_utilities`, create the
+pipe and start the publisher.
 
 ```bash
-# In the container:
 mkfifo /tmp/mic.pcm
 ros2 run test_utilities microphone_publisher.py
-# On the macOS host:
+```
+
+On the macOS host, replace `<container>` with the name of the ROS container.
+Run ffmpeg to send 16 kHz, single-channel, 16-bit audio to the pipe.
+
+```bash
 ffmpeg -nostdin -f avfoundation -i :default -ac 1 -ar 16000 -f s16le - \
   | docker exec -i <container> sh -c 'cat > /tmp/mic.pcm'
 ```
 
 | Parameter | Default | Description |
 | --- | --- | --- |
-| `pcm_path` | `/tmp/mic.pcm` | The FIFO that ffmpeg writes to. |
-| `topic` | `/audio/microphone` | Output topic. |
+| `pcm_path` | `/tmp/mic.pcm` | Path to the pipe in the container. |
+| `topic` | `/audio/microphone` | ROS topic that carries the audio. |
 
-The node stops when ffmpeg stops.
+The publisher stops when ffmpeg closes the pipe.
 
-To send the audio to LiveKit, add the topic to the ROS Portal configuration
-as an `out` or `bidirectional` topic. See [Audio tracks](../../../docs/configuration.md#audio-tracks).
+To send the audio to LiveKit, add the output topic to the ROS Portal
+configuration with `direction: out` or `direction: bidirectional`. See
+[Audio tracks](../../../docs/configuration.md#audio-tracks).

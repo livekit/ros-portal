@@ -29,42 +29,42 @@ If this is a limitation of your ability to use ROS Portal, please raise an issue
 
 ## Audio Tracks
 
-- Only `foxglove_msgs/msg/RawAudio`, `foxglove_msgs/msg/CompressedAudio`,
-  `audio_common_msgs/msg/AudioData`, and `audio_common_msgs/msg/AudioDataStamped`
-  topics are sent as audio tracks.
-- Every outbound topic of these types becomes an audio track, including
-  topics matched by a regex such as `.*`. You cannot send them as data tracks.
-- Outbound `RawAudio` must be `pcm-s16`. Outbound `CompressedAudio` must be
-  `opus`, with one packet per message. Outbound `audio_common_msgs` audio must
-  be `wave` or `mp3`. ROS Portal drops other messages and logs a throttled
-  error.
-- The outbound sample rate must be from 8 to 48 kHz in steps of 100 Hz. MP3
-  streams at 11.025 or 22.05 kHz are rejected.
-- ROS Portal averages all input channels to mono. Stereo is not sent.
-- The sample rate of an outbound topic is fixed by its first message. If the
-  rate changes, restart the node.
-- `audio_common_msgs` audio uses the AudioInfo on `audio_info` in the same
-  namespace. All audio topics in one namespace share that AudioInfo. Chunks
-  that arrive before the first AudioInfo are dropped.
-- ROS Portal holds each MP3 frame until the next frame header arrives. This
-  adds one frame of latency, about 24 to 72 ms.
-- Opus input is decoded to 48 kHz mono. The pinned LiveKit C++ SDK also
-  decodes incoming tracks to 48 kHz mono.
-- Inbound audio is published as `foxglove_msgs/msg/RawAudio` with `pcm-s16`,
-  or as `audio_common_msgs/msg/AudioData` or
-  `audio_common_msgs/msg/AudioDataStamped` with `wave` `S16LE` audio. ROS
-  Portal does not publish `foxglove_msgs/msg/CompressedAudio` or MP3.
-- ROS Portal selects the inbound output type once, when it admits the track.
-  Start an `audio_common_msgs/msg/AudioData` or
-  `audio_common_msgs/msg/AudioDataStamped` subscriber before the remote track
-  arrives. If you start it later, ROS Portal publishes
-  `foxglove_msgs/msg/RawAudio` and ignores the new subscriber.
-- ROS Portal ignores an inbound audio track if its output topic already has
-  an endpoint of another type, or endpoints of more than one type.
-- Inbound audio tracks match configured topics by exact name, not by regex.
-- A ROS output topic carries one incoming audio track. Use distinct topic names
-  or `preserve_id` for multiple participants.
-- Received audio timestamps use the receiver's ROS clock.
+### Upgrade behavior
+
+ROS Portal sends supported audio message types over LiveKit audio tracks.
+This includes topics matched by a broad pattern such as `.*`. If an existing
+client reads one of these topics from a data track, update the client to
+subscribe to a LiveKit audio track. See the
+[supported audio message types](configuration.md#audio-tracks).
+
+If the receiving ROS Portal uses the built-in `.*` configuration, give it an
+explicit inbound entry for each audio track name. The `.*` pattern matches
+incoming data tracks. Incoming audio tracks need exact topic names.
+
+### Audio formats
+
+ROS Portal sends and receives mono audio. Outbound sample rates must be between
+8 and 48 kHz in steps of 100 Hz. For example, MP3 streams at 11.025 or 22.05 kHz
+fall outside these steps. The first valid audio chunk fixes the sample rate
+for the current track. If you change the rate, restart ROS Portal to use
+the new rate.
+
+ROS Portal waits for the next MP3 frame header before it decodes the current
+frame. This adds about 24 to 72 ms of delay. For incoming audio, ROS Portal
+publishes uncompressed PCM at 48 kHz. See
+[Receive audio](configuration.md#receive-audio) for the ROS output types.
+
+### Topic names and formats
+
+An inbound audio track must match the configured topic name exactly. Each
+ROS output topic carries one incoming audio track. If participants use the
+same track name, set `preserve_id: true` to give each participant a separate
+ROS output topic.
+
+All `audio_common_msgs` audio topics in one ROS namespace share the same
+`audio_info` name. If audio sources use different formats, put them in
+separate namespaces. Start the typed ROS subscriber before the remote track
+arrives to select `AudioData` or `AudioDataStamped` output.
 
 ## ROS Distributions
 

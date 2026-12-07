@@ -361,7 +361,8 @@ private:
 
   /// @brief Create the appropriate ROS subscriber for @p topic_type.
   void createSubscriber(const std::string& topic_name, const std::string& topic_type);
-  /// @brief Subscribe to RawAudio, CompressedAudio (Opus), or audio_common audio and enqueue it for native audio capture.
+  /// @brief Subscribe to RawAudio, CompressedAudio (Opus), or audio_common audio and enqueue it for native audio
+  /// capture.
   void createAudioSubscriber(const std::string& topic_name, std::string_view topic_type);
   /// @brief Refresh source presence even when the topic name and type list is unchanged.
   void refreshAudioPublishers();

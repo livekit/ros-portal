@@ -21,12 +21,12 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <audio_common_msgs/msg/audio_data.hpp>
+#include <audio_common_msgs/msg/audio_info.hpp>
 #include <chrono>
 #include <cstdint>
 #include <diagnostic_msgs/msg/diagnostic_status.hpp>
 #include <diagnostic_updater/diagnostic_status_wrapper.hpp>
-#include <audio_common_msgs/msg/audio_data.hpp>
-#include <audio_common_msgs/msg/audio_info.hpp>
 #include <foxglove_msgs/msg/raw_audio.hpp>
 #include <functional>
 #include <memory>

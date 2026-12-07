@@ -346,7 +346,7 @@ bool TopicForwarder::populateAudioStatus(diagnostic_updater::DiagnosticStatusWra
     }
   }
   status.add("outbound.audio_tracks", outbound);
-  status.add("outbound.audio_rejected_frames", audio_rejected_.load());
+  status.add("outbound.audio_rejected_frame_chunks", audio_rejected_.load());
   status.add("outbound.audio_queue_drops", audio_dropped_.load());
   status.add("outbound.audio_publish_failures", audio_publish_failures_.load());
   status.add("outbound.audio_capture_failures", audio_capture_failures_.load());

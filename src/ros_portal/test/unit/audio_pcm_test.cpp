@@ -16,7 +16,9 @@
 
 #include <gtest/gtest.h>
 
+#include <fstream>
 #include <future>
+#include <iterator>
 #include <stdexcept>
 
 #include "audio_tracks.hpp"
@@ -36,6 +38,35 @@ TEST(FoxglovePcmTest, UsesLittleEndianSignedSamples) {
   EXPECT_FALSE(readPcm16(bytes, decoded));
 }
 
+TEST(AudioPcmFormatTest, DecodesGStreamerFormatsAndMixesToMono) {
+  std::vector<std::int16_t> mono;
+  EXPECT_TRUE(readPcmMono("S16LE", 2, {0x00, 0x10, 0x00, 0x30}, mono));
+  EXPECT_EQ(mono, (std::vector<std::int16_t>{0x2000}));
+  EXPECT_TRUE(readPcmMono("S16BE", 1, {0x12, 0x34}, mono));
+  EXPECT_EQ(mono, (std::vector<std::int16_t>{0x1234}));
+  EXPECT_TRUE(readPcmMono("U8", 1, {0, 128, 255}, mono));
+  EXPECT_EQ(mono, (std::vector<std::int16_t>{-32768, 0, 32512}));
+  EXPECT_TRUE(readPcmMono("S8", 1, {0x80, 0x7f}, mono));
+  EXPECT_EQ(mono, (std::vector<std::int16_t>{-32768, 32512}));
+  EXPECT_TRUE(readPcmMono("S24LE", 1, {0x00, 0x34, 0x12, 0x00, 0x00, 0x80}, mono));
+  EXPECT_EQ(mono, (std::vector<std::int16_t>{0x1234, -32768}));
+  EXPECT_TRUE(readPcmMono("S32LE", 1, {0x00, 0x00, 0x34, 0x12}, mono));
+  EXPECT_EQ(mono, (std::vector<std::int16_t>{0x1234}));
+  EXPECT_TRUE(readPcmMono("F32LE", 1, {0x00, 0x00, 0x00, 0x3f, 0x00, 0x00, 0x00, 0xc0}, mono));
+  EXPECT_EQ(mono, (std::vector<std::int16_t>{16383, -32767}));
+
+  EXPECT_FALSE(readPcmMono("S16LE", 2, {0, 0}, mono));
+  EXPECT_FALSE(readPcmMono("S16LE", 0, {0, 0}, mono));
+  EXPECT_FALSE(readPcmMono("S16LE", 1, {}, mono));
+  EXPECT_FALSE(readPcmMono("F64LE", 1, std::vector<std::uint8_t>(8U), mono));
+}
+
+TEST(AudioPcmFormatTest, AudioInfoTopicIsTheSiblingAudioInfo) {
+  EXPECT_EQ(audioInfoTopic("/mic/audio"), "/mic/audio_info");
+  EXPECT_EQ(audioInfoTopic("/mic/audio_stamped"), "/mic/audio_info");
+  EXPECT_EQ(audioInfoTopic("/audio"), "/audio_info");
+}
+
 TEST(AudioPcmQueueTest, AssemblesFramesAcrossChunks) {
   AudioPcmQueue queue;
   std::vector<std::int16_t> first(100U, 1);
@@ -53,13 +84,24 @@ TEST(AudioPcmQueueTest, AssemblesFramesAcrossChunks) {
 
 TEST(AudioPcmQueueTest, RejectsInvalidPcmAndFormatChanges) {
   AudioPcmQueue queue;
-  EXPECT_EQ(queue.push(44100, 1, {1, 2}), AudioPcmQueue::PushResult::Invalid);
+  EXPECT_EQ(queue.push(44150, 1, {1, 2}), AudioPcmQueue::PushResult::Invalid);
+  EXPECT_EQ(queue.push(96000, 1, {1, 2}), AudioPcmQueue::PushResult::Invalid);
   EXPECT_EQ(queue.push(48000, 2, {1, 2}), AudioPcmQueue::PushResult::Invalid);
   EXPECT_EQ(queue.push(48000, 1, {}), AudioPcmQueue::PushResult::Invalid);
   EXPECT_EQ(queue.push(48000, 1, std::vector<std::int16_t>(4801U)), AudioPcmQueue::PushResult::Invalid);
   EXPECT_EQ(queue.push(48000, 1, {1}), AudioPcmQueue::PushResult::Accepted);
   queue.clear();
   EXPECT_EQ(queue.push(16000, 1, {1}), AudioPcmQueue::PushResult::Invalid);
+}
+
+TEST(AudioPcmQueueTest, AcceptsRatesInWholeTenMillisecondFrames) {
+  for (const int rate : {8000, 22000, 44100, 48000}) {
+    AudioPcmQueue queue;
+    EXPECT_EQ(queue.push(rate, 1, std::vector<std::int16_t>(static_cast<std::size_t>(rate / 100))),
+              AudioPcmQueue::PushResult::Accepted)
+        << rate;
+    EXPECT_TRUE(queue.ready()) << rate;
+  }
 }
 
 TEST(AudioPcmQueueTest, OverflowRetainsTheMostRecentAudio) {
@@ -129,6 +171,90 @@ TEST(OutboundAudioTrackTest, CapturesCompleteFramesAndContinuesAfterTimeout) {
   EXPECT_EQ(unpublished, 1);
   EXPECT_EQ(publish_failures.load(), 0U);
   EXPECT_EQ(capture_failures.load(), 1U);
+}
+
+/// Capture the first frame that the worker publishes, with its rate.
+class CapturedAudio {
+public:
+  TopicForwarder::PublishAudioTrack publish() {
+    return [this](const std::string&, int rate, int) {
+      rate_.store(rate);
+      return TopicForwarder::AudioTrackSink{[this](const livekit::AudioFrame& frame) {
+                                              if (!set_.exchange(true)) {
+                                                frame_.set_value(frame.data());
+                                              }
+                                            },
+                                            []() {}};
+    };
+  }
+  std::future<std::vector<std::int16_t>> frame() { return frame_.get_future(); }
+  int rate() const { return rate_.load(); }
+
+private:
+  std::promise<std::vector<std::int16_t>> frame_;
+  std::atomic_bool set_{false};
+  std::atomic<int> rate_{0};
+};
+
+audio_common_msgs::msg::AudioInfo audioInfo(std::string coding, std::string sample_format, std::uint32_t rate,
+                                            std::uint8_t channels) {
+  audio_common_msgs::msg::AudioInfo info;
+  info.coding_format = std::move(coding);
+  info.sample_format = std::move(sample_format);
+  info.sample_rate = rate;
+  info.channels = channels;
+  return info;
+}
+
+TEST(OutboundAudioTrackTest, AudioDataWaitsForAudioInfoThenMixesWaveToMono) {
+  using namespace std::chrono_literals;
+  std::atomic<std::uint64_t> publish_failures{0};
+  std::atomic<std::uint64_t> capture_failures{0};
+  CapturedAudio captured;
+  auto frame = captured.frame();
+  OutboundAudioTrack track("/mic/audio", captured.publish(), []() { return true; },
+                           rclcpp::get_logger("outbound_audio_test"), publish_failures, capture_failures,
+                           kAudioDataMsgType);
+  audio_common_msgs::msg::AudioData chunk;
+  // 160 stereo S16LE frames, each with left 100 and right 300.
+  for (int i = 0; i < 160; ++i) {
+    chunk.data.insert(chunk.data.end(), {100, 0, 0x2c, 0x01});
+  }
+  EXPECT_EQ(track.enqueue(chunk), AudioPcmQueue::PushResult::Invalid);
+  track.setInfo(audioInfo("mp4", "S16LE", 16000U, 2U));
+  EXPECT_EQ(track.enqueue(chunk), AudioPcmQueue::PushResult::Invalid);
+  track.setInfo(audioInfo("wave", "S16LE", 16000U, 2U));
+  audio_common_msgs::msg::AudioDataStamped stamped;
+  stamped.audio = chunk;
+  EXPECT_EQ(track.enqueue(stamped), AudioPcmQueue::PushResult::Accepted);
+  ASSERT_EQ(frame.wait_for(2s), std::future_status::ready);
+  EXPECT_EQ(frame.get(), std::vector<std::int16_t>(160U, 200));
+  EXPECT_EQ(captured.rate(), 16000);
+}
+
+TEST(OutboundAudioTrackTest, DecodesMp3SplitAcrossChunks) {
+  using namespace std::chrono_literals;
+  std::ifstream file(ROS_PORTAL_TEST_DATA_DIR "/tone_500hz_16k_mono.mp3", std::ios::binary);
+  const std::vector<std::uint8_t> mp3{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+  ASSERT_GT(mp3.size(), 1000U);
+  std::atomic<std::uint64_t> publish_failures{0};
+  std::atomic<std::uint64_t> capture_failures{0};
+  CapturedAudio captured;
+  auto frame = captured.frame();
+  OutboundAudioTrack track("/mic/audio", captured.publish(), []() { return true; },
+                           rclcpp::get_logger("outbound_audio_test"), publish_failures, capture_failures,
+                           kAudioDataMsgType);
+  track.setInfo(audioInfo("mp3", "S16LE", 16000U, 1U));
+  // Odd chunk sizes cut frames, as GStreamer buffers do.
+  audio_common_msgs::msg::AudioData chunk;
+  for (std::size_t offset = 0; offset < mp3.size(); offset += 37U) {
+    chunk.data.assign(mp3.begin() + static_cast<std::ptrdiff_t>(offset),
+                      mp3.begin() + static_cast<std::ptrdiff_t>(std::min(offset + 37U, mp3.size())));
+    EXPECT_NE(track.enqueue(chunk), AudioPcmQueue::PushResult::Invalid) << offset;
+  }
+  ASSERT_EQ(frame.wait_for(2s), std::future_status::ready);
+  EXPECT_EQ(frame.get().size(), 160U);
+  EXPECT_EQ(captured.rate(), 16000);
 }
 
 } // namespace

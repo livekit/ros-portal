@@ -518,9 +518,9 @@ Notes:
 #### Audio tracks
 
 ROS Portal selects audio from the message type, the same as video. An outbound
-topic of type `foxglove_msgs/msg/RawAudio` or
-`foxglove_msgs/msg/CompressedAudio` is sent as a native LiveKit AudioTrack.
-Other types use a data track. A remote audio track is received when its name
+topic of type `foxglove_msgs/msg/RawAudio`, `foxglove_msgs/msg/CompressedAudio`,
+`audio_common_msgs/msg/AudioData`, or `audio_common_msgs/msg/AudioDataStamped`
+is sent as a native LiveKit AudioTrack. Other types use a data track. A remote audio track is received when its name
 exactly matches the `topic` of an `in` or `bidirectional` entry. Audio tracks
 never match by regex. `max_rate_hz` and `encoding` have no effect on audio.
 
@@ -546,19 +546,36 @@ Outbound topics must use one of these formats. ROS Portal rejects other
 messages and logs a throttled error.
 
 - `foxglove_msgs/msg/RawAudio` accepts `pcm-s16`, with signed little-endian
-  samples in mono at 16 or 48 kHz. Keep the format fixed for the life of
-  the stream. [Foxglove RawAudio schema](https://docs.foxglove.dev/docs/sdk/schemas/raw-audio)
+  samples. [Foxglove RawAudio schema](https://docs.foxglove.dev/docs/sdk/schemas/raw-audio)
 - `foxglove_msgs/msg/CompressedAudio` accepts `opus`, with one complete
-  Opus packet per message. ROS Portal decodes it to 48 kHz mono before
+  Opus packet per message. ROS Portal decodes it to 48 kHz before
   sending it to LiveKit. [Foxglove CompressedAudio schema](https://docs.foxglove.dev/docs/sdk/schemas/compressed-audio)
+- `audio_common_msgs/msg/AudioData` and `AudioDataStamped` carry no format.
+  ROS Portal reads the format from the `audio_common_msgs/msg/AudioInfo` topic
+  named `audio_info` in the same namespace. For example, `/mic/audio` and
+  `/mic/audio_stamped` both use `/mic/audio_info`. The `audio_capture` node
+  publishes these three topics. ROS Portal rejects chunks until an AudioInfo
+  arrives. A `coding_format` of `wave` means raw interleaved PCM in
+  `sample_format` `S8`, `U8`, `S16LE`, `S16BE`, `S24LE`, `S32LE`, or `F32LE`.
+  A `coding_format` of `mp3` means an MP3 stream that ROS Portal decodes.
+  MP3 frames can span chunks. ROS Portal ignores the header stamp of
+  `AudioDataStamped`. [audio_common_msgs](https://github.com/ros-drivers/audio_common/tree/ros2/audio_common_msgs/msg)
+
+The sample rate must be from 8 to 48 kHz in steps of 100 Hz, so that 10 ms
+is a whole number of samples. ROS Portal averages all channels to mono.
+Keep the rate fixed for the life of the stream.
 
 Outbound chunks can contain up to 100 ms of audio. ROS Portal sends 10 ms
 PCM frames to LiveKit and drops the oldest pending samples under load.
 
-The pinned SDK decodes incoming tracks to 48 kHz mono. ROS Portal publishes
-them as `RawAudio` with `pcm-s16`. When a local source and the inbound
-publisher share a ROS topic, the local source must also use `RawAudio`.
-ROS Portal timestamps each output chunk using its local ROS clock.
+The pinned SDK decodes incoming tracks to 48 kHz mono. ROS Portal selects the
+output type from the ROS graph when it admits the track. If the output topic
+already has endpoints of type `audio_common_msgs/msg/AudioData` or
+`AudioDataStamped`, ROS Portal publishes that type. Otherwise it publishes
+`RawAudio` with `pcm-s16`. For the `audio_common_msgs` types, ROS Portal also
+publishes an AudioInfo on the sibling `audio_info` topic. The AudioInfo uses
+`wave`, `S16LE`, and transient local durability. ROS Portal timestamps each
+output chunk using its local ROS clock.
 The ROS publisher uses reliable QoS with depth 10, or sensor data QoS for
 names matching `best_effort_qos_topics`.
 

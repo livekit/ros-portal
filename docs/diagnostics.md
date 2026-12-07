@@ -204,7 +204,7 @@ inbound reader thread has stopped.
 | `inbound.audio_readers_alive` | Number of admitted audio readers that are running. |
 | `inbound.audio_stream_failures` | Cumulative audio admission, demand, frame validation, stream, and ROS publication errors. |
 | `outbound.audio_tracks` | Number of successfully published native audio tracks. |
-| `outbound.audio_rejected_frames` | Cumulative Foxglove audio chunks rejected for invalid samples, packet data, size, or format. |
+| `outbound.audio_rejected_frames` | Cumulative outbound audio chunks rejected for invalid samples, packet data, size, or format, or for a missing AudioInfo. |
 | `outbound.audio_queue_drops` | Cumulative outbound queue overflows that dropped older PCM. |
 | `outbound.audio_publish_failures` | Cumulative failures configuring, publishing, or unpublishing an outbound audio route. |
 | `outbound.audio_capture_failures` | Cumulative failures pushing PCM frames into a published LiveKit source. |

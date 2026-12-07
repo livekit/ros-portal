@@ -28,6 +28,7 @@ endif()
 find_package(ament_cmake_auto REQUIRED)
 ament_auto_find_build_dependencies(REQUIRED
   ament_index_cpp
+  audio_common_msgs
   diagnostic_msgs
   diagnostic_updater
   foxglove_msgs
@@ -306,6 +307,10 @@ target_compile_definitions(ros_portal_lib PRIVATE
 target_include_directories(ros_portal_lib PUBLIC
   "$<BUILD_INTERFACE:${ROS_PORTAL_GENERATED_INCLUDE_DIR}>"
 )
+# Vendored CC0 MP3 decoder for audio_common_msgs input. SYSTEM keeps its warnings out of the build.
+target_include_directories(ros_portal_lib SYSTEM PUBLIC
+  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/third_party/minimp3>"
+)
 target_link_libraries(ros_portal_lib
   introspection_lib
   ros2_cli_lib
@@ -317,7 +322,7 @@ target_link_libraries(ros_portal_lib
   ${LIVEKIT_EXTRA_LINK_LIBS}
 )
 livekit_set_runtime_rpath(ros_portal_lib)
-medkit_target_dependencies(ros_portal_lib foxglove_msgs rclcpp_components)
+medkit_target_dependencies(ros_portal_lib audio_common_msgs foxglove_msgs rclcpp_components)
 rclcpp_components_register_nodes(ros_portal_lib "ros_portal::RosPortal")
 
 # ---------------------------------------------------------------------------

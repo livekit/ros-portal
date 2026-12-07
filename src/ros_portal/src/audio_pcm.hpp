@@ -18,15 +18,27 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <string_view>
 #include <vector>
 
 namespace ros_portal {
 
 inline constexpr int kOutboundAudioChannels = 1;
+/// @brief Largest input channel count, the range of AudioInfo's uint8 field.
+inline constexpr int kMaxAudioChannels = 255;
 inline constexpr std::chrono::milliseconds kAudioFramePeriod{10};
 inline constexpr std::chrono::milliseconds kAudioQueueDuration{100};
+inline constexpr int kMinAudioRate = 8000;
+inline constexpr int kMaxAudioRate = 48000;
+
+/// @brief Return whether LiveKit can take 10 ms frames at this rate.
+inline bool isSupportedAudioRate(int rate) {
+  return rate >= kMinAudioRate && rate <= kMaxAudioRate && rate % 100 == 0;
+}
 
 /// @brief Decode whole signed 16-bit little-endian samples.
 inline bool readPcm16(const std::vector<std::uint8_t>& bytes, std::vector<std::int16_t>& samples) {
@@ -39,6 +51,84 @@ inline bool readPcm16(const std::vector<std::uint8_t>& bytes, std::vector<std::i
     samples[i] = static_cast<std::int16_t>(value < 32768 ? value : value - 65536);
   }
   return true;
+}
+
+/// @brief Decode interleaved PCM in a GStreamer sample format and average its channels to mono.
+/// @param format One of S8, U8, S16LE, S16BE, S24LE, S32LE, or F32LE. Foxglove `pcm-s16` is S16LE.
+/// @param channels Interleaved channel count, 1 to kMaxAudioChannels.
+/// @param bytes Whole sample frames. A partial frame is rejected.
+/// @param samples Receives one 16-bit sample per input frame.
+/// @return False for an unknown format, a zero channel count, or a partial or empty input.
+inline bool readPcmMono(std::string_view format, int channels, const std::vector<std::uint8_t>& bytes,
+                        std::vector<std::int16_t>& samples) {
+  // Each decoder returns the sample scaled to the signed 16-bit range.
+  using Decode = int (*)(const std::uint8_t*);
+  struct Format {
+    std::string_view name;
+    std::size_t width;
+    Decode decode;
+  };
+  static constexpr Format kFormats[] = {
+      {"S8", 1U, [](const std::uint8_t* p) { return static_cast<int>(static_cast<std::int8_t>(p[0])) * 256; }},
+      {"U8", 1U, [](const std::uint8_t* p) { return (static_cast<int>(p[0]) - 128) * 256; }},
+      {"S16LE", 2U,
+       [](const std::uint8_t* p) { return static_cast<int>(static_cast<std::int16_t>(p[0] | (p[1] << 8))); }},
+      {"S16BE", 2U,
+       [](const std::uint8_t* p) { return static_cast<int>(static_cast<std::int16_t>(p[1] | (p[0] << 8))); }},
+      {"S24LE", 3U,
+       [](const std::uint8_t* p) {
+         const auto value = static_cast<std::uint32_t>(p[0] << 8 | p[1] << 16 | static_cast<std::uint32_t>(p[2]) << 24);
+         return static_cast<int>(static_cast<std::int32_t>(value) / 65536);
+       }},
+      {"S32LE", 4U,
+       [](const std::uint8_t* p) {
+         const auto value = static_cast<std::uint32_t>(p[0] | p[1] << 8 | p[2] << 16 | static_cast<std::uint32_t>(p[3]) << 24);
+         return static_cast<int>(static_cast<std::int32_t>(value) / 65536);
+       }},
+      {"F32LE", 4U,
+       [](const std::uint8_t* p) {
+         const auto bits = static_cast<std::uint32_t>(p[0] | p[1] << 8 | p[2] << 16 | static_cast<std::uint32_t>(p[3]) << 24);
+         float value = 0.0F;
+         std::memcpy(&value, &bits, sizeof(value));
+         return std::isfinite(value) ? static_cast<int>(std::clamp(value, -1.0F, 1.0F) * 32767.0F) : 0;
+       }},
+  };
+  const auto* match = std::find_if(std::begin(kFormats), std::end(kFormats),
+                                   [format](const Format& entry) { return entry.name == format; });
+  if (match == std::end(kFormats) || channels <= 0 || channels > kMaxAudioChannels) {
+    return false;
+  }
+  const auto frame_bytes = match->width * static_cast<std::size_t>(channels);
+  if (bytes.empty() || bytes.size() % frame_bytes != 0U) {
+    return false;
+  }
+  samples.resize(bytes.size() / frame_bytes);
+  const auto* data = bytes.data();
+  for (auto& sample : samples) {
+    int sum = 0;
+    for (int channel = 0; channel < channels; ++channel, data += match->width) {
+      sum += match->decode(data);
+    }
+    sample = static_cast<std::int16_t>(sum / channels);
+  }
+  return true;
+}
+
+/// @brief Average interleaved 16-bit frames to mono.
+/// @param interleaved First sample of `frames * channels` samples.
+/// @param frames Sample frames to read.
+/// @param channels Interleaved channel count, at least 1.
+/// @param samples Receives one sample per frame.
+inline void mixToMono(const std::int16_t* interleaved, std::size_t frames, int channels,
+                      std::vector<std::int16_t>& samples) {
+  samples.resize(frames);
+  for (auto& sample : samples) {
+    int sum = 0;
+    for (int channel = 0; channel < channels; ++channel) {
+      sum += *interleaved++;
+    }
+    sample = static_cast<std::int16_t>(sum / channels);
+  }
 }
 
 /// @brief Encode signed 16-bit samples in Foxglove's little-endian byte order.
@@ -59,7 +149,7 @@ public:
 
   /// @brief Queue a chunk, rejecting invalid samples or changes in stream format.
   PushResult push(int rate, int channels, const std::vector<std::int16_t>& samples) {
-    if ((rate != 16000 && rate != 48000) || channels != kOutboundAudioChannels) {
+    if (!isSupportedAudioRate(rate) || channels != kOutboundAudioChannels) {
       return PushResult::Invalid;
     }
     const auto frame_size = static_cast<std::size_t>(rate / 100);

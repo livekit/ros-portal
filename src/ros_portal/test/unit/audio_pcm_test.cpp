@@ -227,9 +227,9 @@ TEST(OutboundAudioTrackTest, AudioDataWaitsForAudioInfoThenMixesWaveToMono) {
   std::atomic<std::uint64_t> capture_failures{0};
   CapturedAudio captured;
   auto frame = captured.frame();
-  OutboundAudioTrack track("/mic/audio", captured.publish(), []() { return true; },
-                           rclcpp::get_logger("outbound_audio_test"), publish_failures, capture_failures,
-                           kAudioDataMsgType);
+  OutboundAudioTrack track(
+      "/mic/audio", captured.publish(), []() { return true; }, rclcpp::get_logger("outbound_audio_test"),
+      publish_failures, capture_failures, kAudioDataMsgType);
   audio_common_msgs::msg::AudioData chunk;
   // 160 stereo S16LE frames, each with left 100 and right 300.
   for (int i = 0; i < 160; ++i) {
@@ -256,9 +256,9 @@ TEST(OutboundAudioTrackTest, DecodesMp3SplitAcrossChunks) {
   std::atomic<std::uint64_t> capture_failures{0};
   CapturedAudio captured;
   auto frame = captured.frame();
-  OutboundAudioTrack track("/mic/audio", captured.publish(), []() { return true; },
-                           rclcpp::get_logger("outbound_audio_test"), publish_failures, capture_failures,
-                           kAudioDataMsgType);
+  OutboundAudioTrack track(
+      "/mic/audio", captured.publish(), []() { return true; }, rclcpp::get_logger("outbound_audio_test"),
+      publish_failures, capture_failures, kAudioDataMsgType);
   track.setInfo(audioInfo("mp3", "S16LE", 16000U, 1U));
   // Odd chunk sizes cut frames, as GStreamer buffers do.
   audio_common_msgs::msg::AudioData chunk;

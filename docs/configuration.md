@@ -143,8 +143,10 @@ The configuration file path is resolved through the node's `config_path` ROS
 parameter. See [Running](./running.md) for more information.
 
 `config_path` is optional. When it is empty or omitted, ROS Portal applies a
-builtin default that forwards all topics bidirectionally (equivalent to
-[`all_topics.yaml`](../src/ros_portal/config/all_topics.yaml)).
+built-in configuration with the bidirectional pattern `.*`. See
+[`all_topics.yaml`](../src/ros_portal/config/all_topics.yaml). To receive audio
+or video tracks, use a configuration file with an inbound entry for each
+track name.
 
 Follow the examples below to get started quickly, or use the field reference
 further down to build out a full configuration file.
@@ -153,7 +155,8 @@ further down to build out a full configuration file.
 
 Complete configs in this repository:
 
-- [`all_topics.yaml`](../src/ros_portal/config/all_topics.yaml) — mirrors the builtin default applied when no `config_path` is provided; forwards all topics bidirectionally.
+- [`all_topics.yaml`](../src/ros_portal/config/all_topics.yaml) uses the same
+  bidirectional topic pattern as the built-in configuration.
 - [`ros_portal.yaml`](../src/ros_portal/config/ros_portal.yaml) — example package config used for development and integration testing.
 - [`turtle_sim_config.yaml`](../src/ros_portal_tutorials/config/turtle_sim_config.yaml)
   and
@@ -505,10 +508,9 @@ Notes:
   within 0.5 s. The server then asks the sender for a key frame, so the first
   image arrives about one network round trip later. A `rosbag2` recorder
   counts as a subscriber.
-- ROS Portal unsubscribes from remote audio and video tracks without a matching
-  inbound route. The LiveKit SDK decodes each
-  subscribed track even when nothing reads it, so this saves bandwidth and
-  CPU.
+- If a remote audio or video track has no matching inbound topic, ROS Portal
+  unsubscribes. This saves bandwidth and stops the SDK from decoding unused
+  tracks.
 - The publisher uses reliable QoS with depth 10. If the output topic matches the
   `best_effort_qos_topics` ROS parameter, the publisher uses the sensor data QoS
   profile (best effort, depth 5).
@@ -517,12 +519,10 @@ Notes:
 
 #### Audio tracks
 
-ROS Portal selects audio from the message type, the same as video. An outbound
-topic of type `foxglove_msgs/msg/RawAudio`, `foxglove_msgs/msg/CompressedAudio`,
-`audio_common_msgs/msg/AudioData`, or `audio_common_msgs/msg/AudioDataStamped`
-is sent as a native LiveKit audio track. Other types use a data track. A
-remote audio track is received when its name exactly matches the `topic` of an
-`in` or `bidirectional` entry. Audio tracks never match by regex. `max_rate_hz` and `encoding` have no effect on audio.
+ROS Portal uses LiveKit audio tracks for the ROS message types listed below.
+Set `direction: out` to send audio, `direction: in` to receive it, or
+`direction: bidirectional` to do both. Leave `latched` at its default value of
+`false` for audio. The `max_rate_hz` and `encoding` fields apply to data tracks.
 
 ```yaml
 ros_portal:
@@ -535,57 +535,79 @@ ros_portal:
       preserve_id: true
 ```
 
-ROS Portal names the outbound audio track after the ROS topic. Inbound track
-names match the configured topic after adding a leading slash if needed.
-For example, an `operator/mic` track from `operator-1` becomes
-`/operator_1/operator/mic` with the configuration above. Each output topic has
-one audio source. Use `preserve_id` to keep participants with matching track
-names on separate topics.
+##### Send audio
 
-Outbound topics must use one of these formats. ROS Portal rejects other
-messages and logs a throttled error.
+ROS Portal names the LiveKit track after the ROS topic. Outbound topic patterns
+can match any of the supported audio types. For example, `.*` sends every
+supported audio topic as an audio track.
 
-- `foxglove_msgs/msg/RawAudio` accepts `pcm-s16`, with signed little-endian
-  samples. [Foxglove RawAudio schema](https://docs.foxglove.dev/docs/sdk/schemas/raw-audio)
-- `foxglove_msgs/msg/CompressedAudio` accepts `opus`, with one complete
-  Opus packet per message. ROS Portal decodes it to 48 kHz before
-  sending it to LiveKit. [Foxglove CompressedAudio schema](https://docs.foxglove.dev/docs/sdk/schemas/compressed-audio)
-- `audio_common_msgs/msg/AudioData` and `AudioDataStamped` carry no format.
-  ROS Portal reads the format from the `audio_common_msgs/msg/AudioInfo` topic
-  named `audio_info` in the same namespace. For example, `/mic/audio` and
-  `/mic/audio_stamped` both use `/mic/audio_info`. The `audio_capture` node
-  publishes these three topics. ROS Portal rejects chunks until an AudioInfo
-  arrives. A `coding_format` of `wave` means raw interleaved PCM in
-  `sample_format` `S8`, `U8`, `S16LE`, `S16BE`, `S24LE`, `S32LE`, or `F32LE`.
-  A `coding_format` of `mp3` means an MP3 stream that ROS Portal decodes.
-  MP3 frames can span chunks. ROS Portal ignores the header stamp of
-  `AudioDataStamped`. [audio_common_msgs](https://github.com/ros-drivers/audio_common/tree/ros2/audio_common_msgs/msg)
+PCM is uncompressed audio stored as numeric samples.
 
-The sample rate must be from 8 to 48 kHz in steps of 100 Hz, so that 10 ms
-is a whole number of samples. ROS Portal averages all channels to mono.
-Keep the rate fixed for the life of the stream.
+- For `foxglove_msgs/msg/RawAudio`, use `pcm-s16` with signed, 16-bit,
+  little-endian samples. See the [Foxglove RawAudio schema](https://docs.foxglove.dev/docs/sdk/schemas/raw-audio).
+- For `foxglove_msgs/msg/CompressedAudio`, use `opus` with one complete Opus
+  packet per message. ROS Portal decodes the packet at 48 kHz. See the
+  [Foxglove CompressedAudio schema](https://docs.foxglove.dev/docs/sdk/schemas/compressed-audio).
+- For `audio_common_msgs/msg/AudioData` or `audio_common_msgs/msg/AudioDataStamped`,
+  publish the format on the `audio_info` topic in the same namespace. For
+  example, `/mic/audio` and `/mic/audio_stamped` use `/mic/audio_info`. See
+  [audio_common_msgs](https://github.com/ros-drivers/audio_common/tree/ros2/audio_common_msgs/msg).
 
-A `pcm-s16`, `wave`, or Opus message can contain up to 100 ms of audio. An
-Opus or MP3 message can contain up to 16 KiB. ROS Portal queues up to 100 ms
-of audio for each topic. It sends 10 ms PCM frames to LiveKit. If the queue is
-full, ROS Portal drops the oldest samples.
+The `audio_capture` node publishes both audio topics and `audio_info`. ROS Portal
+drops audio chunks until it receives their format. It ignores the timestamp in
+`AudioDataStamped`.
 
-The pinned SDK decodes incoming tracks to 48 kHz mono. ROS Portal selects the
-output type from the ROS graph when it admits the track. If the output topic
-has no endpoints, ROS Portal publishes `RawAudio` with `pcm-s16`. If all
-endpoints use one type, and that type is `RawAudio`, `AudioData`, or
-`AudioDataStamped`, ROS Portal publishes that type. If the topic has other types or more than one type, ROS
-Portal ignores the track and logs a warning. For the `audio_common_msgs` types, ROS Portal also
-publishes an AudioInfo on the sibling `audio_info` topic. The AudioInfo uses
-`wave`, `S16LE`, and transient local durability. ROS Portal timestamps each
-output chunk using its local ROS clock. The ROS publisher uses reliable QoS
-with depth 10, or sensor data QoS for names that match `best_effort_qos_topics`.
+If `coding_format` is `wave`, send PCM with the channels interleaved. This
+means that samples for all channels alternate in the same message. Set
+`sample_format` to `S8`, `U8`, `S16LE`, `S16BE`, `S24LE`, `S32LE`, or
+`F32LE`. If `coding_format` is `mp3`, send MP3 data. An MP3 frame can span
+more than one message.
 
-Inbound delivery pauses when the output topic has no external ROS subscriptions.
-An outbound bridge subscription on a bidirectional route does not count
-as a consumer. A recorder or ROS subscription resumes audio on the next
-demand check, within about half a second. For a test publisher, see the
+Use a sample rate from 8 to 48 kHz in steps of 100 Hz. Keep the sample rate
+fixed while the stream runs. ROS Portal averages the input channels into one
+channel, called mono.
+
+Limit each `pcm-s16`, `wave`, or Opus message to 100 ms of audio. Limit each
+Opus or MP3 message to 16 KiB. ROS Portal drops messages with unsupported
+formats and repeats the error message at most once every five seconds.
+
+ROS Portal queues up to 100 ms of audio for each outbound topic. It sends
+10 ms frames to LiveKit. If the queue fills, ROS Portal drops the oldest
+samples.
+
+##### Receive audio
+
+An incoming track name must exactly match an inbound or bidirectional topic.
+ROS Portal adds a leading slash to the track name if needed. With the
+configuration above, an `operator/mic` track from `operator-1` goes to
+`/operator_1/operator/mic`. Each output topic carries one audio track. Use
+`preserve_id` to give participants with the same track name separate topics.
+
+The LiveKit SDK decodes incoming audio to 48 kHz mono. ROS Portal chooses the
+message type when it accepts the track. If the topic has no ROS publishers or
+subscribers, it uses `foxglove_msgs/msg/RawAudio` with `pcm-s16`. If all
+publishers and subscribers use a single supported output type, it uses that type.
+
+To receive `audio_common_msgs/msg/AudioData` or
+`audio_common_msgs/msg/AudioDataStamped`, start the ROS subscriber before the
+remote track arrives. If the topic uses an unsupported type or several types,
+ROS Portal ignores the track and logs a warning.
+
+For either `audio_common_msgs` output type, ROS Portal publishes `AudioInfo`
+with `wave` and `S16LE` on the `audio_info` topic in the same namespace.
+The publisher uses transient local durability so late subscribers can receive
+the last format. For messages with a timestamp field, ROS Portal uses the
+receiver's ROS clock. The audio publisher uses reliable QoS with a depth of 10.
+If the output topic matches `best_effort_qos_topics`, it uses sensor data QoS.
+
+ROS Portal pauses delivery when the output topic has no external ROS subscriber.
+Its own outbound subscription does not count. A matching subscriber, such as
+a ROS bag recorder, resumes delivery within about half a second.
+
+To test outbound audio, use the
 [microphone publisher](../src/test/test_utilities/README.md#microphone-publisher).
+See [audio track limits](limitations.md#audio-tracks) for upgrade and format
+details.
 
 ### Video Options
 

@@ -25,9 +25,9 @@ anywhere in the world. It forwards configured ROS topics as schema-described
 [LiveKit DataTracks](https://docs.livekit.io/transport/data/data-tracks/),
 republishes allowed remote tracks back into ROS, forwards configured service
 calls over [LiveKit RPC](https://docs.livekit.io/transport/data/rpc/), and
-streams `sensor_msgs/msg/Image` topics as LiveKit video. It also bridges audio
-in both directions over [native audio tracks](docs/configuration.md#audio-tracks).
-ROS Portal enables low-latency teleoperation, monitoring, and robot-to-cloud communication
+streams `sensor_msgs/msg/Image` topics as LiveKit video. It also sends and
+receives [LiveKit audio tracks](docs/configuration.md#audio-tracks). ROS Portal
+enables low-latency teleoperation, monitoring, and robot-to-cloud communication
 without exposing DDS across networks.
 
 <picture>

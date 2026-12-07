@@ -1051,8 +1051,7 @@ bool TopicForwarder::onAudioTrackSubscribed(const std::shared_ptr<livekit::Track
     if (const auto existing = topics.find(*topic); existing != topics.end() && !existing->second.empty()) {
       const auto& types = existing->second;
       if (types.size() != 1U || (types.front() != kRawAudioMsgType && !isAudioCommonMessageType(types.front()))) {
-        RCLCPP_WARN(logger_,
-                    "Ignoring LiveKit audio track '%s' from '%s' because incompatible ROS message type on %s",
+        RCLCPP_WARN(logger_, "Ignoring LiveKit audio track '%s' from '%s' because incompatible ROS message type on %s",
                     track->name().c_str(), publisher_identity.c_str(), topic->c_str());
         return false;
       }
@@ -1194,7 +1193,9 @@ rclcpp::QoS TopicForwarder::determineQoS(const std::string& topic_name) const {
   size_t transient_local_count = 0;
 
   std::vector<rclcpp::TopicEndpointInfo> publisher_info;
-  { publisher_info = node_interfaces_.node_graph->get_publishers_info_by_topic(topic_name); }
+  {
+    publisher_info = node_interfaces_.node_graph->get_publishers_info_by_topic(topic_name);
+  }
 
   for (const auto& publisher : publisher_info) {
     const auto& qos = publisher.qos_profile();

@@ -160,9 +160,7 @@ TopicForwarder::TopicForwarder(Options options, NodeInterfaces node_interfaces, 
   callback_group_ = node_interfaces_.node_base->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
   diagnostics_.add(kTopicForwarderDiagnosticTaskName,
                    [this](diagnostic_updater::DiagnosticStatusWrapper& status) { populateStatus(status); });
-  const bool inbound_audio = std::any_of(options_.audio_routes.begin(), options_.audio_routes.end(),
-                                         [](const auto& entry) { return entry.second.inbound; });
-  if (!options_.incoming_video_topics.empty() || inbound_audio) {
+  if (!options_.incoming_media_topics.empty()) {
     media_demand_timer_ = rclcpp::create_wall_timer(
         kInboundMediaDemandInterval,
         [this]() {
@@ -187,11 +185,7 @@ TopicForwarder::~TopicForwarder() {
   image_topic_states_.clear();
 }
 
-bool TopicForwarder::needsGraphDiscovery() const {
-  return !options_.outgoing_topic_patterns.empty() ||
-         std::any_of(options_.audio_routes.begin(), options_.audio_routes.end(),
-                     [](const auto& entry) { return entry.second.outbound; });
-}
+bool TopicForwarder::needsGraphDiscovery() const { return !options_.outgoing_topic_patterns.empty(); }
 
 void TopicForwarder::reconcileTopics(const TopicNamesAndTypes& topic_names_and_types) {
   const auto now = std::chrono::steady_clock::now();
@@ -219,9 +213,7 @@ void TopicForwarder::reconcileTopics(const TopicNamesAndTypes& topic_names_and_t
       }
     }
 
-    // refreshAudioPublishers owns audio routes, so it can ignore the Portal's own inbound publisher.
-    if (options_.audio_routes.count(topic_name) != 0U ||
-        !utils::matchesAnyPattern(topic_name, options_.outgoing_topic_patterns) ||
+    if (!utils::matchesAnyPattern(topic_name, options_.outgoing_topic_patterns) ||
         utils::isRmwBufferTopic(topic_name)) {
       continue;
     }
@@ -231,6 +223,14 @@ void TopicForwarder::reconcileTopics(const TopicNamesAndTypes& topic_names_and_t
     }
 
     const auto& topic_type = topic_types.front();
+    if (isAudioMessageType(topic_type)) {
+      // refreshAudioPublishers subscribes only to external sources, so it ignores the Portal's own inbound publisher.
+      const std::lock_guard<std::mutex> lock(outbound_topics_mutex_);
+      if (outbound_audio_topics_.insert(topic_name).second) {
+        RCLCPP_INFO(logger_, "Discovered matching audio topic: '%s' [%s]", topic_name.c_str(), topic_type.c_str());
+      }
+      continue;
+    }
     RCLCPP_INFO(logger_, "Discovered matching topic: '%s' [%s]", topic_name.c_str(), topic_type.c_str());
     createSubscriber(topic_name, topic_type);
   }
@@ -294,17 +294,6 @@ std::optional<std::chrono::steady_clock::time_point> TopicForwarder::nextExpiryD
 }
 
 void TopicForwarder::createSubscriber(const std::string& topic_name, const std::string& topic_type) {
-  if (options_.audio_routes.count(topic_name) != 0U) {
-    if (isAudioMessageType(topic_type)) {
-      createAudioSubscriber(topic_name, topic_type);
-    } else {
-      ++audio_publish_failures_;
-      RCLCPP_WARN_THROTTLE(logger_, *clock_, 5000,
-                           "Audio route '%s' requires Foxglove RawAudio or CompressedAudio, found %s",
-                           topic_name.c_str(), topic_type.c_str());
-    }
-    return;
-  }
   if (topic_type == kImageMsgType) {
     createImageSubscriber(topic_name);
   } else if (topic_type == kCompressedImageMsgType) {
@@ -659,9 +648,6 @@ void TopicForwarder::onDataTrackPublished(RemoteDataTrackDescriptor descriptor) 
     return;
   }
 
-  if (options_.audio_routes.count(*normalized_track_name) != 0U) {
-    return;
-  }
   if (!isIncomingTopicAllowed(*normalized_track_name)) {
     diagnostic_state_.inbound_failures.fetch_add(1, std::memory_order_relaxed);
     RCLCPP_WARN_THROTTLE(logger_, *clock_, 5000,
@@ -895,8 +881,8 @@ std::optional<std::string> TopicForwarder::resolveInboundVideoTopic(const Remote
   if (!normalized_track_name.has_value()) {
     return std::nullopt;
   }
-  const auto topic_it = options_.incoming_video_topics.find(*normalized_track_name);
-  if (topic_it == options_.incoming_video_topics.end()) {
+  const auto topic_it = options_.incoming_media_topics.find(*normalized_track_name);
+  if (topic_it == options_.incoming_media_topics.end()) {
     RCLCPP_INFO(logger_,
                 "Ignoring LiveKit video track '%s' from '%s' because no inbound topic entry has this exact name",
                 descriptor.track_name.c_str(), descriptor.publisher_identity.c_str());
@@ -1021,8 +1007,11 @@ bool TopicForwarder::onAudioTrackSubscribed(const std::shared_ptr<livekit::Track
   if (!name) {
     return false;
   }
-  const auto route = options_.audio_routes.find(*name);
-  if (route == options_.audio_routes.end() || !route->second.inbound) {
+  const auto route = options_.incoming_media_topics.find(*name);
+  if (route == options_.incoming_media_topics.end()) {
+    RCLCPP_INFO(logger_,
+                "Ignoring LiveKit audio track '%s' from '%s' because no inbound topic entry has this exact name",
+                track->name().c_str(), publisher_identity.c_str());
     return false;
   }
 
@@ -1030,7 +1019,9 @@ bool TopicForwarder::onAudioTrackSubscribed(const std::shared_ptr<livekit::Track
     const auto topic = route->second.preserve_id ? utils::liveKitToRosTopicName(publisher_identity, *name)
                                                  : utils::liveKitToRosTopicName(*name);
     if (!topic) {
-      throw std::runtime_error("invalid ROS topic");
+      RCLCPP_WARN(logger_, "Ignoring LiveKit audio track '%s' from '%s' because ROS topic name resolution failed",
+                  track->name().c_str(), publisher_identity.c_str(), "invalid ROS topic");
+      return false;
     }
     {
       const std::lock_guard<std::mutex> lock(inbound_audio_mutex_);
@@ -1039,32 +1030,29 @@ bool TopicForwarder::onAudioTrackSubscribed(const std::shared_ptr<livekit::Track
       }
       const auto already_admitted = [&topic](const auto& entry) { return entry.second->topic() == *topic; };
       if (std::any_of(inbound_audio_tracks_.begin(), inbound_audio_tracks_.end(), already_admitted)) {
-        throw std::runtime_error("another audio track already owns " + *topic);
+        RCLCPP_WARN(logger_, "Ignoring LiveKit audio track '%s' from '%s' because another audio track already owns %s",
+                    track->name().c_str(), publisher_identity.c_str(), topic->c_str());
+        return false;
       }
     }
-    const bool output_opus = route->second.output_opus;
-    const char* output_type = output_opus ? kCompressedAudioMsgType : kRawAudioMsgType;
+    const char* output_type = kRawAudioMsgType;
     const auto topics = node_interfaces_.node_graph->get_topic_names_and_types();
     if (const auto existing = topics.find(*topic);
         existing != topics.end() && std::any_of(existing->second.begin(), existing->second.end(),
                                                 [output_type](const auto& type) { return type != output_type; })) {
-      throw std::runtime_error("incompatible ROS message type on " + *topic);
+      RCLCPP_WARN(logger_, "Ignoring LiveKit audio track '%s' from '%s' because incompatible ROS message type on %s",
+                  track->name().c_str(), publisher_identity.c_str(), topic->c_str());
+      return false;
     }
     const auto qos = utils::matchesAnyPattern(*topic, options_.best_effort_qos_topic_patterns)
                          ? rclcpp::QoS(rclcpp::SensorDataQoS())
                          : rclcpp::QoS(10);
     const auto buffer_topic = *topic + kRmwCpuBufferTopicSuffix;
     const auto before = node_interfaces_.node_graph->get_publishers_info_by_topic(buffer_topic);
-    InboundAudioTrack::Publisher publisher;
-    if (output_opus) {
-      publisher = rclcpp::create_publisher<foxglove_msgs::msg::CompressedAudio>(
-          node_interfaces_.node_parameters, node_interfaces_.node_topics, *topic, qos);
-    } else {
-      publisher = rclcpp::create_publisher<foxglove_msgs::msg::RawAudio>(node_interfaces_.node_parameters,
-                                                                         node_interfaces_.node_topics, *topic, qos);
-    }
+    auto publisher = rclcpp::create_publisher<foxglove_msgs::msg::RawAudio>(node_interfaces_.node_parameters,
+                                                                            node_interfaces_.node_topics, *topic, qos);
     auto gids = newEndpointGids(before, node_interfaces_.node_graph->get_publishers_info_by_topic(buffer_topic));
-    const auto gid = std::visit([](const auto& output) { return output->get_gid(); }, publisher);
+    const auto& gid = publisher->get_gid();
     AudioWriterGid writer_gid{};
     std::copy_n(gid.data, writer_gid.size(), writer_gid.begin());
     gids.push_back(writer_gid);
@@ -1073,7 +1061,9 @@ bool TopicForwarder::onAudioTrackSubscribed(const std::shared_ptr<livekit::Track
     stream_options.capacity = 10U;
     auto stream = livekit::AudioStream::fromTrack(track, stream_options);
     if (!stream) {
-      throw std::runtime_error("audio stream is unavailable");
+      RCLCPP_WARN(logger_, "Ignoring LiveKit audio track '%s' from '%s' because audio stream is unavailable",
+                  track->name().c_str(), publisher_identity.c_str());
+      return false;
     }
     auto has_consumer = [graph = node_interfaces_.node_graph, base = node_interfaces_.node_base, topic = *topic,
                          output_type] {
@@ -1117,7 +1107,7 @@ bool TopicForwarder::isIncomingTopicAllowed(const std::string& topic_name) const
 
 bool TopicForwarder::isInboundPublication(const rclcpp::MessageInfo& message_info) {
   const auto& publisher_gid = message_info.get_rmw_message_info().publisher_gid;
-  if (!options_.audio_routes.empty() && isInboundAudioPublication(publisher_gid)) {
+  if (isInboundAudioPublication(publisher_gid)) {
     return true;
   }
   {
@@ -1186,9 +1176,7 @@ rclcpp::QoS TopicForwarder::determineQoS(const std::string& topic_name) const {
   size_t transient_local_count = 0;
 
   std::vector<rclcpp::TopicEndpointInfo> publisher_info;
-  {
-    publisher_info = node_interfaces_.node_graph->get_publishers_info_by_topic(topic_name);
-  }
+  { publisher_info = node_interfaces_.node_graph->get_publishers_info_by_topic(topic_name); }
 
   for (const auto& publisher : publisher_info) {
     const auto& qos = publisher.qos_profile();

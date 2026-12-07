@@ -118,8 +118,8 @@ inline rclcpp::NodeOptions createRosPortalOptions(const rclcpp::Context::SharedP
 }
 
 inline std::string rosPortalConfigYaml(const std::string& topic_pattern, bool preserve_id = false,
-                                       const std::string& direction = "bidirectional", const std::string& encoding = "",
-                                       bool audio = false, bool output_opus = false) {
+                                       const std::string& direction = "bidirectional",
+                                       const std::string& encoding = "") {
   std::ostringstream stream;
   stream << "ros_portal:\n"
          << "  version: \"0.0.1\"\n"
@@ -132,12 +132,6 @@ inline std::string rosPortalConfigYaml(const std::string& topic_pattern, bool pr
   }
   if (!encoding.empty()) {
     stream << "      encoding: \"" << encoding << "\"\n";
-  }
-  if (audio) {
-    stream << "      audio: true\n";
-    if (output_opus) {
-      stream << "      audio_output: opus\n";
-    }
   }
   return stream.str();
 }
@@ -183,8 +177,7 @@ protected:
   void initializeRuntime(const std::string& topic_pattern_a, const std::string& topic_pattern_b,
                          const std::string& publish_topic_a, const std::string& publish_topic_b,
                          bool preserve_id_a = false, bool preserve_id_b = false, const std::string& encoding_a = "",
-                         const std::string& encoding_b = "", bool audio = false, const std::string& extra_topics = "",
-                         bool output_opus = false) {
+                         const std::string& encoding_b = "", const std::string& extra_topics = "") {
     ASSERT_TRUE(configured()) << "LIVEKIT_URL, LIVEKIT_TOKEN_A, and LIVEKIT_TOKEN_B must be set";
 
     const auto [domain_id_a, domain_id_b] = testDomainIds();
@@ -195,11 +188,11 @@ protected:
                  ", ROS graph B domain_id=" + std::to_string(graph_b_->domain_id()));
 
     config_file_a_ = std::make_unique<TemporaryConfigFile>(
-        rosPortalConfigYaml(topic_pattern_a, preserve_id_a, "bidirectional", encoding_a, audio, output_opus) +
+        rosPortalConfigYaml(topic_pattern_a, preserve_id_a, "bidirectional", encoding_a) +
             extra_topics,
         "ros_portal_test_e2e_a_");
     config_file_b_ = std::make_unique<TemporaryConfigFile>(
-        rosPortalConfigYaml(topic_pattern_b, preserve_id_b, "bidirectional", encoding_b, audio, output_opus) +
+        rosPortalConfigYaml(topic_pattern_b, preserve_id_b, "bidirectional", encoding_b) +
             extra_topics,
         "ros_portal_test_e2e_b_");
 
@@ -247,7 +240,7 @@ protected:
         << "ROS Portal nodes did not discover each other in the LiveKit room";
   }
 
-  void initializeInboundOnlyRuntime(const std::string& topic_pattern, bool audio = false, bool preserve_id = false) {
+  void initializeInboundOnlyRuntime(const std::string& topic_pattern, bool preserve_id = false) {
     ASSERT_TRUE(configured()) << "LIVEKIT_URL, LIVEKIT_TOKEN_A, and LIVEKIT_TOKEN_B must be set";
 
     const auto [domain_id_a, domain_id_b] = testDomainIds();
@@ -256,7 +249,7 @@ protected:
     SCOPED_TRACE("ROS graph B domain_id=" + std::to_string(graph_b_->domain_id()));
 
     config_file_b_ = std::make_unique<TemporaryConfigFile>(
-        rosPortalConfigYaml(topic_pattern, preserve_id, "in", "", audio), "ros_portal_schema_test_b_");
+        rosPortalConfigYaml(topic_pattern, preserve_id, "in"), "ros_portal_schema_test_b_");
     ros_portal_b_ = createRosPortal(*graph_b_, "/ros_portal_b_node", token_b_, config_file_b_->path().string());
     ASSERT_NE(ros_portal_b_, nullptr);
 

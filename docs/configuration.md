@@ -213,10 +213,8 @@ used to limit which streams cross ROS Portal for bandwidth reasons.
 
 | Field | Type | Required | Default | Description |
 |---|---:|---:|---:|---|
-| `topic` | string | yes | - | ROS topic pattern. Must be non-empty. Treated as an ECMAScript regex for the [DataTrack](https://docs.livekit.io/transport/data/data-tracks/) path; matched as a literal name for `max_rate_hz`, `latched`, `encoding`, and inbound video tracks. |
+| `topic` | string | yes | - | ROS topic pattern. Must be non-empty. Treated as an ECMAScript regex for outbound topics and inbound [DataTracks](https://docs.livekit.io/transport/data/data-tracks/); matched as a literal name for `max_rate_hz`, `latched`, `encoding`, and inbound video and audio tracks. |
 | `direction` | string | yes | - | `in`, `out`, or `bidirectional`. |
-| `audio` | boolean | no | `false` | Use a literal topic for native LiveKit audio. ROS message type is `foxglove_msgs/msg/RawAudio` or `foxglove_msgs/msg/CompressedAudio`. |
-| `audio_output` | string | no | `raw` | Inbound audio only. Use `raw` for `RawAudio` PCM or `opus` for `CompressedAudio` packets. |
 | `preserve_id` | boolean | no | `false` | Inbound topics only. Prefix the republished ROS topic with the publishing participant's identity. Applies to data, video, and audio tracks. |
 | `max_rate_hz` | number | no | - | Outbound topics only. Cap (in Hz) on the rate samples are forwarded to LiveKit; samples arriving within one period of the last forwarded one are dropped (like `topic_tools throttle messages`). Literal topic names only. |
 | `latched` | boolean | no | `false` | Treat the topic as latched (see below). Literal topic names only. |
@@ -519,12 +517,12 @@ Notes:
 
 #### Audio tracks
 
-Set `audio: true` on a literal topic to send or receive a native LiveKit
-AudioTrack. All three directions are supported. The flag reserves that name
-for audio, including when it overlaps a general DataTrack pattern. A Foxglove
-message topic selected by an ordinary route continues to use the normal
-DataTrack path. When a topic entry sets `audio: true`, omit `encoding` and any
-positive `max_rate_hz`, and leave `latched` disabled.
+ROS Portal selects audio from the message type, the same as video. An outbound
+topic of type `foxglove_msgs/msg/RawAudio` or
+`foxglove_msgs/msg/CompressedAudio` is sent as a native LiveKit AudioTrack.
+Other types use a data track. A remote audio track is received when its name
+exactly matches the `topic` of an `in` or `bidirectional` entry. Audio tracks
+never match by regex. `max_rate_hz` and `encoding` have no effect on audio.
 
 ```yaml
 ros_portal:
@@ -532,22 +530,20 @@ ros_portal:
   topics:
     - topic: "/robot/mic"
       direction: out
-      audio: true
     - topic: "/operator/mic"
       direction: in
-      audio: true
-      audio_output: opus
       preserve_id: true
 ```
 
 ROS Portal names the outbound audio track after the ROS topic. Inbound track
 names match the configured topic after adding a leading slash if needed.
 For example, an `operator/mic` track from `operator-1` becomes
-`/operator_1/operator/mic` with the config above. Each output topic has one
-audio source. Use `preserve_id` to keep participants with matching track names
-on separate topics.
+`/operator_1/operator/mic` with the configuration above. Each output topic has
+one audio source. Use `preserve_id` to keep participants with matching track
+names on separate topics.
 
-Outbound routes choose the ROS subscription type from the graph.
+Outbound topics must use one of these formats. ROS Portal rejects other
+messages and logs a throttled error.
 
 - `foxglove_msgs/msg/RawAudio` accepts `pcm-s16`, with signed little-endian
   samples in mono at 16 or 48 kHz. Keep the format fixed for the life of
@@ -559,11 +555,9 @@ Outbound routes choose the ROS subscription type from the graph.
 Outbound chunks can contain up to 100 ms of audio. ROS Portal sends 10 ms
 PCM frames to LiveKit and drops the oldest pending samples under load.
 
-The pinned SDK decodes incoming tracks to 48 kHz mono. On an inbound or
-bidirectional route, `audio_output: raw` publishes `RawAudio` with `pcm-s16`
-and `audio_output: opus` encodes 20 ms packets as `CompressedAudio` with
-`opus`. Omit `audio_output` to use raw PCM. When a local source and the
-inbound publisher share a ROS topic, choose the same message type for both.
+The pinned SDK decodes incoming tracks to 48 kHz mono. ROS Portal publishes
+them as `RawAudio` with `pcm-s16`. When a local source and the inbound
+publisher share a ROS topic, the local source must also use `RawAudio`.
 ROS Portal timestamps each output chunk using its local ROS clock.
 The ROS publisher uses reliable QoS with depth 10, or sensor data QoS for
 names matching `best_effort_qos_topics`.

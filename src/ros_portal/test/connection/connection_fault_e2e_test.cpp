@@ -197,7 +197,7 @@ protected:
 
     setLiveKitUrl("ws://127.0.0.1:" + std::to_string(proxy_->listenPort()));
     if (audio) {
-      initializeRuntime(kAudioTopic, kAudioTopic, "/fault_probe/a", "/fault_probe/b", false, false, "", "", true);
+      initializeRuntime(kAudioTopic, kAudioTopic, "/fault_probe/a", "/fault_probe/b");
     } else {
       initializeRuntime(kBidirectionalTopic);
     }

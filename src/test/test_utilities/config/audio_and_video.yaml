@@ -20,7 +20,6 @@ ros_portal:
   topics:
     - topic: "/audio/microphone"
       direction: out
-      audio: true
 
   video_sources:
     - track_name: "pattern_camera"

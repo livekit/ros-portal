@@ -230,22 +230,39 @@ TEST_F(TopicForwarderTest, TypeResolutionFallsBackWhenSnapshotProviderReturnsNul
   EXPECT_EQ(forwarder.resolveInboundRosTopicType("/remote/null_snapshot", std::nullopt), "std_msgs/msg/String");
 }
 
-TEST_F(TopicForwarderTest, FoxgloveAudioRetainsTheDataRouteOutsideNativeAudioConfig) {
+TEST_F(TopicForwarderTest, FoxgloveAudioOnOutboundPatternUsesNativeAudioTrack) {
   constexpr char topic[] = "/allowed/mic";
-  auto options = makeOptions();
-  options.audio_routes.emplace("/allowed/inbound_audio", TopicForwarder::AudioRoute{true, false, false});
-  TopicForwarder forwarder(std::move(options), nodeInterfaces(), makeLiveKitMethods(), diagnostics_fns_);
+  std::atomic<int> published_rate{0};
+  auto methods = makeLiveKitMethods();
+  methods.publish_audio_track = [&published_rate](const std::string& name, int rate, int) {
+    if (name == "/allowed/mic") {
+      published_rate.store(rate);
+    }
+    return TopicForwarder::AudioTrackSink{};
+  };
+  TopicForwarder forwarder(makeOptions(), nodeInterfaces(), std::move(methods), diagnostics_fns_);
 
-  forwarder.reconcileTopics({{topic, {kRawAudioMsgType}}, {"/allowed/inbound_audio", {kRawAudioMsgType}}});
-  EXPECT_EQ(node_->count_subscribers(topic), 1U);
-  EXPECT_EQ(node_->count_subscribers("/allowed/inbound_audio"), 0U);
+  auto source = std::make_shared<rclcpp::Node>("external_pcm_source");
+  auto publisher = source->create_publisher<foxglove_msgs::msg::RawAudio>(topic, 10);
+  ASSERT_TRUE(waitForPublishers(topic, 1U));
+  reconcileFromGraph(forwarder);
+  ASSERT_TRUE(spinUntil([&]() { return publisher->get_subscription_count() == 1U; }));
+
+  foxglove_msgs::msg::RawAudio frame;
+  frame.format = "pcm-s16";
+  frame.sample_rate = 48000U;
+  frame.number_of_channels = 1U;
+  frame.data.assign(960U, 0U);
+  EXPECT_TRUE(spinUntil([&]() {
+    publisher->publish(frame);
+    return published_rate.load() == 48000;
+  }));
 }
 
 TEST_F(TopicForwarderTest, AudioReapsAndRestoresWhenOnlyItsLocalOutputRemains) {
   constexpr char topic[] = "/allowed/mic";
   using Message = foxglove_msgs::msg::RawAudio;
   auto options = makeOptions();
-  options.audio_routes.emplace(topic, TopicForwarder::AudioRoute{true, true, false});
   options.inactive_subscription_grace = 0ms;
   auto methods = makeLiveKitMethods();
   methods.publish_audio_track = [](const std::string&, int, int) { return TopicForwarder::AudioTrackSink{}; };
@@ -991,7 +1008,7 @@ VideoSubscribeFn makeScriptedVideoSubscribe(ScriptedVideoFrame frame, std::share
 
 TopicForwarder::Options makeVideoOptions(const bool preserve_id = false) {
   auto options = makeOptions();
-  options.incoming_video_topics = {{kVideoTrackName, TopicForwarder::IncomingVideoTopic{preserve_id}}};
+  options.incoming_media_topics = {{kVideoTrackName, TopicForwarder::IncomingMediaTopic{preserve_id}}};
   return options;
 }
 
@@ -1055,8 +1072,8 @@ TEST_F(TopicForwarderTest, InboundVideoNamingMatchesDataTracks) {
       SCOPED_TRACE(track_name);
       SCOPED_TRACE(preserve_id);
       auto options = makeOptions();
-      options.incoming_video_topics = {
-          {*utils::normalizeTrackTopicName(track_name), TopicForwarder::IncomingVideoTopic{preserve_id}}};
+      options.incoming_media_topics = {
+          {*utils::normalizeTrackTopicName(track_name), TopicForwarder::IncomingMediaTopic{preserve_id}}};
       TopicForwarder forwarder(std::move(options), nodeInterfaces(), makeLiveKitMethods(), diagnostics_fns_);
       TopicForwarder::RemoteVideoTrackDescriptor descriptor;
       descriptor.track_name = track_name;
@@ -1086,7 +1103,7 @@ TEST_F(TopicForwarderTest, InboundVideoPreserveIdPrefixesTopic) {
 TEST_F(TopicForwarderTest, InboundVideoIgnoresTracksWithoutExactMatch) {
   auto options = makeOptions();
   // A regex entry is kept literally for video tracks, so it never matches.
-  options.incoming_video_topics = {{"/camera/.*", TopicForwarder::IncomingVideoTopic{}}};
+  options.incoming_media_topics = {{"/camera/.*", TopicForwarder::IncomingMediaTopic{}}};
   TopicForwarder forwarder(std::move(options), nodeInterfaces(), makeLiveKitMethods(), diagnostics_fns_);
 
   auto closed = std::make_shared<std::atomic_bool>(false);

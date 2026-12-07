@@ -101,8 +101,7 @@ TEST_F(RosPortalTestE2E, BridgesBidirectionalAudioWithoutReplayingRemoteSamples)
   constexpr char data_route[] =
       "    - topic: '/audio_probe_.*|/e2e_.*'\n"
       "      direction: bidirectional\n";
-  initializeRuntime(kAudioTopic, kAudioTopic, "/audio_probe_a", "/audio_probe_b", false, false, "", "", true,
-                    data_route);
+  initializeRuntime(kAudioTopic, kAudioTopic, "/audio_probe_a", "/audio_probe_b", false, false, "", "", data_route);
   ASSERT_FALSE(HasFatalFailure());
 
   std::atomic<unsigned> valid_frames{0};
@@ -130,26 +129,16 @@ TEST_F(RosPortalTestE2E, BridgesBidirectionalAudioWithoutReplayingRemoteSamples)
       << "The receiver subscribed to its own inbound audio publisher";
 }
 
-TEST_F(RosPortalTestE2E, BridgesFoxgloveOpusInBothDirections) {
-  initializeRuntime(kAudioTopic, kAudioTopic, "/audio_probe_a", "/audio_probe_b", false, false, "", "", true, "", true);
+TEST_F(RosPortalTestE2E, BridgesFoxgloveOpusToRawAudio) {
+  initializeRuntime(kAudioTopic);
   ASSERT_FALSE(HasFatalFailure());
 
-  std::unique_ptr<OpusDecoder, decltype(&opus_decoder_destroy)> decoder(opus_decoder_create(48000, 1, nullptr),
-                                                                        opus_decoder_destroy);
-  ASSERT_TRUE(decoder);
-  std::atomic<unsigned> valid_packets{0};
-  auto subscription =
-      robotBNode()->create_subscription<CompressedAudio>(kAudioTopic, 10, [&](const CompressedAudio& message) {
-        if (message.format != "opus" || message.timestamp.sec <= 0 || message.data.empty()) {
-          return;
-        }
-        std::vector<std::int16_t> pcm(960);
-        if (opus_decode(decoder.get(), message.data.data(), static_cast<opus_int32>(message.data.size()), pcm.data(),
-                        static_cast<int>(pcm.size()), 0) == static_cast<int>(pcm.size()) &&
-            hasTone(pcm)) {
-          ++valid_packets;
-        }
-      });
+  std::atomic<unsigned> valid_frames{0};
+  auto subscription = robotBNode()->create_subscription<RawAudio>(kAudioTopic, 10, [&](const RawAudio& frame) {
+    if (isDecodedTone(frame)) {
+      ++valid_frames;
+    }
+  });
   auto publisher = robotANode()->create_publisher<CompressedAudio>(kAudioTopic, 10);
   ASSERT_TRUE(waitFor([&]() { return publisher->get_subscription_count() > 0; }, kGraphTimeout));
   std::unique_ptr<OpusEncoder, decltype(&opus_encoder_destroy)> encoder(
@@ -170,7 +159,8 @@ TEST_F(RosPortalTestE2E, BridgesFoxgloveOpusInBothDirections) {
         publisher->publish(packet);
       },
       20ms);
-  ASSERT_TRUE(waitFor([&]() { return valid_packets.load() >= 10; }, kMessageTimeout));
+  ASSERT_TRUE(waitFor([&]() { return valid_frames.load() >= 20; }, kMessageTimeout))
+      << "Expected Opus input to arrive as a decoded 500 Hz mono tone";
   EXPECT_EQ(robotANode()->count_publishers(kAudioTopic), 1U);
 }
 
@@ -186,7 +176,7 @@ TEST_F(RosPortalTestE2E, ReceivesPreexistingNativeTrackWhenRosDemandAppears) {
   ASSERT_TRUE(track);
   auto frame = livekit::AudioFrame(tone(16000), 16000, 1, 160);
 
-  initializeInboundOnlyRuntime(kAudioTopic, true, true);
+  initializeInboundOnlyRuntime(kAudioTopic, true);
   ASSERT_FALSE(HasFatalFailure());
   const auto topic = utils::liveKitToRosTopicName(participant->identity(), kAudioTopic);
   ASSERT_TRUE(topic);

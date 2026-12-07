@@ -16,10 +16,6 @@
 
 #pragma once
 
-#include <livekit/audio_stream.h>
-#include <minimp3.h>
-#include <opus/opus.h>
-
 #include <audio_common_msgs/msg/audio_data.hpp>
 #include <audio_common_msgs/msg/audio_data_stamped.hpp>
 #include <audio_common_msgs/msg/audio_info.hpp>
@@ -27,8 +23,14 @@
 #include <foxglove_msgs/msg/compressed_audio.hpp>
 #include <foxglove_msgs/msg/raw_audio.hpp>
 
-#include "audio_pcm.hpp"
 #include "ros_portal/topic_forwarder.hpp"
+#include "ros_portal/utils/audio_pcm.hpp"
+
+struct OpusDecoder;
+
+namespace livekit {
+class AudioStream;
+} // namespace livekit
 
 namespace ros_portal {
 
@@ -82,9 +84,10 @@ private:
   std::condition_variable changed_;
   AudioPcmQueue queue_;
   std::vector<std::int16_t> pcm_;
-  std::unique_ptr<OpusDecoder, decltype(&opus_decoder_destroy)> decoder_{nullptr, opus_decoder_destroy};
+  std::unique_ptr<OpusDecoder, void (*)(OpusDecoder*)> decoder_;
   std::optional<audio_common_msgs::msg::AudioInfo> info_;
-  mp3dec_t mp3_{};
+  struct Mp3Decoder;
+  std::unique_ptr<Mp3Decoder> mp3_;
   std::vector<std::uint8_t> mp3_input_;
   std::vector<std::int16_t> mp3_pcm_;
   std::chrono::steady_clock::time_point last_chunk_{};
@@ -163,9 +166,9 @@ private:
 /// @param qos QoS of the audio publisher.
 /// @param clock Clock for message stamps.
 /// @param publishers Receives every created publisher, for writer GID registration.
-InboundAudioTrack::Publish makeInboundAudioPublish(const TopicForwarder::NodeInterfaces& node,
-                                                   const std::string& topic, std::string_view type,
-                                                   const rclcpp::QoS& qos, const rclcpp::Clock::SharedPtr& clock,
+InboundAudioTrack::Publish makeInboundAudioPublish(const TopicForwarder::NodeInterfaces& node, const std::string& topic,
+                                                   std::string_view type, const rclcpp::QoS& qos,
+                                                   const rclcpp::Clock::SharedPtr& clock,
                                                    std::vector<rclcpp::PublisherBase::SharedPtr>& publishers);
 
 } // namespace ros_portal

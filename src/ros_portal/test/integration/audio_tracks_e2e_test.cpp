@@ -33,7 +33,7 @@
 #include <functional>
 #include <thread>
 
-#include "audio_pcm.hpp"
+#include "ros_portal/utils/audio_pcm.hpp"
 #include "ros_portal/utils/ros_utils.hpp"
 #include "ros_portal_e2e_fixture.hpp"
 

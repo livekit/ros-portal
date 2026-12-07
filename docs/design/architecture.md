@@ -22,7 +22,10 @@ ROS Portal is implemented as a single ROS2 node (`RosPortal`) that:
    aggregated from all active publishers.
 5. Uses a typed subscription for `sensor_msgs/msg/Image` topics so frames can be
    pushed into a LiveKit video track.
-6. Uses typed subscriptions for outbound Foxglove `RawAudio` and
+6. Uses typed subscriptions for outbound of `foxglove_msgs::RawAudio`,
+   `foxglove_msgs::CompressedAudio`, `audio_common_msgs::AudioData`/`audio_common_msgs::AudioDataStamped`
+   topics with their sibling `audio_common_msgs::AudioInfo`. A bounded worker
+   assembles PCM and publishes a native audio track.
    `CompressedAudio` topics, and for `audio_common_msgs` `AudioData` and
    `AudioDataStamped` topics with their sibling `audio_info`. A bounded worker
    assembles PCM and publishes a native audio track.
@@ -71,7 +74,7 @@ timeout is derived from the grace period and is not configurable.
 | ROS2 message type | LiveKit track type | Wire format | Behavior |
 | --- | --- | --- | --- |
 | `sensor_msgs/msg/Image` | Video track | RGBA pixels | A `livekit::VideoSource` and `livekit::LocalVideoTrack` are created lazily on the first received frame. Each callback converts the image to RGBA and pushes the frame through `VideoSource::captureFrame()`. Supported encodings are `rgba8`, `rgb8`, `bgr8`, `bgra8`, and `mono8`. |
-| Foxglove `RawAudio` or `CompressedAudio`, `audio_common_msgs` `AudioData` or `AudioDataStamped` | AudioTrack | Mono signed 16-bit PCM at the SDK boundary | A worker decodes Opus, MP3, or PCM, mixes it to mono, and paces 10 ms frames for a lazily published `livekit::LocalAudioTrack`. A bounded `livekit::AudioStream` reader publishes PCM for ROS as the audio type already on the topic, or `RawAudio`. |
+| `foxglove_msgs::RawAudio` or `foxglove_msgs::CompressedAudio`, `audio_common_msgs::AudioData` or `audio_common_msgs::AudioDataStamped` | AudioTrack | Mono signed 16-bit PCM at the SDK boundary | A worker decodes Opus, MP3, or PCM, mixes it to mono, and paces 10 ms frames for a lazily published `livekit::LocalAudioTrack`. A bounded `livekit::AudioStream` reader publishes PCM for ROS as the audio type already on the topic, or `RawAudio`. |
 | Other types | [DataTrack](https://docs.livekit.io/transport/data/data-tracks/) | ROS 2 CDR | A generic subscription is created using the type string discovered from the ROS graph. Incoming serialized message buffers are pushed verbatim onto a `livekit::LocalDataTrack`. |
 
 The data-track payload is the unmodified CDR byte stream produced by the

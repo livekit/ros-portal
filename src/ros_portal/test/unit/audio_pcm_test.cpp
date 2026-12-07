@@ -117,6 +117,21 @@ TEST(AudioPcmQueueTest, OverflowRetainsTheMostRecentAudio) {
   EXPECT_FALSE(queue.ready());
 }
 
+TEST(AudioPcmQueueTest, OverflowKeepsThePendingPartialFrame) {
+  AudioPcmQueue queue;
+  EXPECT_EQ(queue.push(16000, 1, std::vector<std::int16_t>(1550U, 1)), AudioPcmQueue::PushResult::Accepted);
+  EXPECT_EQ(queue.push(16000, 1, std::vector<std::int16_t>(100U, 2)), AudioPcmQueue::PushResult::Overflow);
+  std::vector<std::int16_t> frame;
+  for (int i = 0; i < 9; ++i) {
+    ASSERT_TRUE(queue.ready());
+    queue.pop(frame);
+  }
+  std::vector<std::int16_t> expected(110U, 1);
+  expected.insert(expected.end(), 50U, 2);
+  EXPECT_EQ(frame, expected);
+  EXPECT_FALSE(queue.ready());
+}
+
 TEST(OutboundAudioTrackTest, RejectsUnsupportedCodecsAndMalformedOpus) {
   std::atomic<std::uint64_t> publish_failures{0};
   std::atomic<std::uint64_t> capture_failures{0};

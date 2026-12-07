@@ -213,7 +213,7 @@ used to limit which streams cross ROS Portal for bandwidth reasons.
 
 | Field | Type | Required | Default | Description |
 |---|---:|---:|---:|---|
-| `topic` | string | yes | - | ROS topic pattern. Must be non-empty. Treated as an ECMAScript regex for outbound topics and inbound [DataTracks](https://docs.livekit.io/transport/data/data-tracks/); matched as a literal name for `max_rate_hz`, `latched`, `encoding`, and inbound video and audio tracks. |
+| `topic` | string | yes | - | ROS topic pattern. Must be non-empty. Treated as an ECMAScript regex for outbound topics and inbound [DataTracks](https://docs.livekit.io/transport/data/data-tracks/). Matched as a literal name for `max_rate_hz`, `latched`, `encoding`, and inbound video and audio tracks. |
 | `direction` | string | yes | - | `in`, `out`, or `bidirectional`. |
 | `preserve_id` | boolean | no | `false` | Inbound topics only. Prefix the republished ROS topic with the publishing participant's identity. Applies to data, video, and audio tracks. |
 | `max_rate_hz` | number | no | - | Outbound topics only. Cap (in Hz) on the rate samples are forwarded to LiveKit; samples arriving within one period of the last forwarded one are dropped (like `topic_tools throttle messages`). Literal topic names only. |
@@ -520,9 +520,9 @@ Notes:
 ROS Portal selects audio from the message type, the same as video. An outbound
 topic of type `foxglove_msgs/msg/RawAudio`, `foxglove_msgs/msg/CompressedAudio`,
 `audio_common_msgs/msg/AudioData`, or `audio_common_msgs/msg/AudioDataStamped`
-is sent as a native LiveKit AudioTrack. Other types use a data track. A remote audio track is received when its name
-exactly matches the `topic` of an `in` or `bidirectional` entry. Audio tracks
-never match by regex. `max_rate_hz` and `encoding` have no effect on audio.
+is sent as a native LiveKit audio track. Other types use a data track. A
+remote audio track is received when its name exactly matches the `topic` of an
+`in` or `bidirectional` entry. Audio tracks never match by regex. `max_rate_hz` and `encoding` have no effect on audio.
 
 ```yaml
 ros_portal:
@@ -565,26 +565,27 @@ The sample rate must be from 8 to 48 kHz in steps of 100 Hz, so that 10 ms
 is a whole number of samples. ROS Portal averages all channels to mono.
 Keep the rate fixed for the life of the stream.
 
-Outbound chunks can contain up to 100 ms of audio. ROS Portal sends 10 ms
-PCM frames to LiveKit and drops the oldest pending samples under load.
+A `pcm-s16`, `wave`, or Opus message can contain up to 100 ms of audio. An
+Opus or MP3 message can contain up to 16 KiB. ROS Portal queues up to 100 ms
+of audio for each topic. It sends 10 ms PCM frames to LiveKit. If the queue is
+full, ROS Portal drops the oldest samples.
 
 The pinned SDK decodes incoming tracks to 48 kHz mono. ROS Portal selects the
 output type from the ROS graph when it admits the track. If the output topic
-already has endpoints of type `audio_common_msgs/msg/AudioData` or
-`AudioDataStamped`, ROS Portal publishes that type. Otherwise it publishes
-`RawAudio` with `pcm-s16`. For the `audio_common_msgs` types, ROS Portal also
+has no endpoints, ROS Portal publishes `RawAudio` with `pcm-s16`. If all
+endpoints use one type, and that type is `RawAudio`, `AudioData`, or
+`AudioDataStamped`, ROS Portal publishes that type. If the topic has other types or more than one type, ROS
+Portal ignores the track and logs a warning. For the `audio_common_msgs` types, ROS Portal also
 publishes an AudioInfo on the sibling `audio_info` topic. The AudioInfo uses
 `wave`, `S16LE`, and transient local durability. ROS Portal timestamps each
-output chunk using its local ROS clock.
-The ROS publisher uses reliable QoS with depth 10, or sensor data QoS for
-names matching `best_effort_qos_topics`.
+output chunk using its local ROS clock. The ROS publisher uses reliable QoS
+with depth 10, or sensor data QoS for names that match `best_effort_qos_topics`.
 
-Inbound delivery pauses when no external ROS subscriptions are present.
+Inbound delivery pauses when the output topic has no external ROS subscriptions.
 An outbound bridge subscription on a bidirectional route does not count
 as a consumer. A recorder or ROS subscription resumes audio on the next
-demand check, within about half a second. See the
-[hardware-free audio tutorial](tutorials.md#audio-over-livekit) for a PCM
-publisher and a LiveKit peer.
+demand check, within about half a second. For a test publisher, see the
+[microphone publisher](../src/test/test_utilities/README.md#microphone-publisher).
 
 ### Video Options
 

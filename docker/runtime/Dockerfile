@@ -39,11 +39,6 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends gstreamer1.0-x && \
     rm -rf /var/lib/apt/lists/*
 
-# Audio
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends libopus-dev && \
-    rm -rf /var/lib/apt/lists/*
-
 COPY ${DEB_FILE} /tmp/ros-portal.deb
 COPY docker/runtime/ros-portal-entrypoint.sh /usr/local/bin/ros-portal-entrypoint.sh
 

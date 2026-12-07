@@ -47,21 +47,24 @@ If this is a limitation of your ability to use ROS Portal, please raise an issue
   namespace. All audio topics in one namespace share that AudioInfo. Chunks
   that arrive before the first AudioInfo are dropped.
 - ROS Portal holds each MP3 frame until the next frame header arrives. This
-  adds one frame of latency, about 26 to 72 ms.
+  adds one frame of latency, about 24 to 72 ms.
 - Opus input is decoded to 48 kHz mono. The pinned LiveKit C++ SDK also
   decodes incoming tracks to 48 kHz mono.
-- Inbound audio is published as `foxglove_msgs::RawAudio` with `pcm-s16`, or as
-  `audio_common_msgs::AudioData` or `audio_common_msgs::AudioDataStamped` with `wave` `S16LE` audio. ROS Portal does not publish
-  `foxglove_msgs::CompressedAudio` or MP3.
+- Inbound audio is published as `foxglove_msgs/msg/RawAudio` with `pcm-s16`,
+  or as `audio_common_msgs/msg/AudioData` or
+  `audio_common_msgs/msg/AudioDataStamped` with `wave` `S16LE` audio. ROS
+  Portal does not publish `foxglove_msgs/msg/CompressedAudio` or MP3.
 - ROS Portal selects the inbound output type once, when it admits the track.
-  Start an `audio_common_msgs::AudioData` or `audio_common_msgs::AudioDataStamped` subscriber before the remote
-  track arrives. If you start it later, ROS Portal publishes `foxglove_msgs::RawAudio` and
-  ignores the new subscriber.
+  Start an `audio_common_msgs/msg/AudioData` or
+  `audio_common_msgs/msg/AudioDataStamped` subscriber before the remote track
+  arrives. If you start it later, ROS Portal publishes
+  `foxglove_msgs/msg/RawAudio` and ignores the new subscriber.
+- ROS Portal ignores an inbound audio track if its output topic already has
+  an endpoint of another type, or endpoints of more than one type.
 - Inbound audio tracks match configured topics by exact name, not by regex.
 - A ROS output topic carries one incoming audio track. Use distinct topic names
   or `preserve_id` for multiple participants.
 - Received audio timestamps use the receiver's ROS clock.
-
 
 ## ROS Distributions
 

@@ -17,7 +17,6 @@
 #include <gtest/gtest.h>
 #include <livekit/livekit.h>
 
-#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>

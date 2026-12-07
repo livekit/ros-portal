@@ -386,7 +386,14 @@ void InboundAudioTrack::run() {
         ++failures_;
         continue;
       }
-      publish_(frame);
+      // One failed ROS publish must not end the reader.
+      try {
+        publish_(frame);
+      } catch (const std::exception& error) {
+        ++failures_;
+        RCLCPP_WARN_THROTTLE(logger_, *clock_, 5000, "Failed to publish LiveKit audio '%s' from '%s' on ROS: %s",
+                             route_.name.c_str(), route_.identity.c_str(), error.what());
+      }
     }
   } catch (const std::exception& error) {
     ++failures_;

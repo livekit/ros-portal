@@ -159,6 +159,8 @@ TopicForwarder::TopicForwarder(Options options, NodeInterfaces node_interfaces, 
   logger_ = node_interfaces_.node_logging->get_logger().get_child("topic_forwarder");
   clock_ = node_interfaces_.node_clock->get_clock();
   callback_group_ = node_interfaces_.node_base->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+  audio_callback_group_ =
+      node_interfaces_.node_base->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
   diagnostics_.add(kTopicForwarderDiagnosticTaskName,
                    [this](diagnostic_updater::DiagnosticStatusWrapper& status) { populateStatus(status); });
   if (!options_.incoming_media_topics.empty()) {
@@ -684,6 +686,8 @@ void TopicForwarder::onDataTrackPublished(RemoteDataTrackDescriptor descriptor) 
                                   ? utils::liveKitToRosTopicName(descriptor.publisher_identity, descriptor.track_name)
                                   : utils::liveKitToRosTopicName(descriptor.track_name);
   if (ros_topic_name && isReservedAudioTopic(*ros_topic_name)) {
+    RCLCPP_WARN(logger_, "Ignoring LiveKit data track '%s' from '%s' because an audio track already owns %s",
+                descriptor.track_name.c_str(), descriptor.publisher_identity.c_str(), ros_topic_name->c_str());
     return;
   }
   if (!ros_topic_name) {
@@ -910,7 +914,12 @@ bool TopicForwarder::onVideoTrackSubscribed(const RemoteVideoTrackDescriptor& de
   }
 
   const auto ros_topic_name = resolveInboundVideoTopic(descriptor);
-  if (!ros_topic_name || isReservedAudioTopic(*ros_topic_name)) {
+  if (!ros_topic_name) {
+    return false;
+  }
+  if (isReservedAudioTopic(*ros_topic_name)) {
+    RCLCPP_WARN(logger_, "Ignoring LiveKit video track '%s' from '%s' because an audio track already owns %s",
+                descriptor.track_name.c_str(), descriptor.publisher_identity.c_str(), ros_topic_name->c_str());
     return false;
   }
 
@@ -1097,8 +1106,6 @@ bool TopicForwarder::onAudioTrackSubscribed(const std::shared_ptr<livekit::Track
       // The outer handler logs the error and counts the failure.
       const std::lock_guard<std::mutex> lock(inbound_audio_mutex_);
       inbound_audio_tracks_.erase(track->sid());
-      RCLCPP_ERROR(logger_, "Failed to start inbound audio track '%s' from '%s': %s", track->name().c_str(),
-                   publisher_identity.c_str(), "unknown error");
       throw;
     }
     RCLCPP_INFO(logger_, "Subscribed to LiveKit audio '%s' from '%s' on ROS topic '%s' [%s]", name->c_str(),

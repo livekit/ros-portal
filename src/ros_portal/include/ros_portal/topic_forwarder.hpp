@@ -83,8 +83,6 @@ inline constexpr const char* kCompressedAudioMsgType = "foxglove_msgs/msg/Compre
 inline constexpr const char* kAudioDataMsgType = "audio_common_msgs/msg/AudioData";
 /// @brief ROS type string for stamped audio_common chunks described by a sibling AudioInfo topic.
 inline constexpr const char* kAudioDataStampedMsgType = "audio_common_msgs/msg/AudioDataStamped";
-/// @brief ROS type string for the audio_common format description.
-inline constexpr const char* kAudioInfoMsgType = "audio_common_msgs/msg/AudioInfo";
 
 /// @brief Return whether a ROS topic type carries audio_common chunks.
 inline bool isAudioCommonMessageType(std::string_view type) {
@@ -113,14 +111,14 @@ inline constexpr std::size_t kDefaultMinQosDepth = 1U;
 /// @brief Default maximum subscription history depth after publisher aggregation.
 inline constexpr std::size_t kDefaultMaxQosDepth = 25U;
 
+class OutboundAudioTrack;
+class InboundAudioTrack;
+
 /// @brief Owns ROS topic forwarding between the ROS graph and LiveKit tracks.
 ///
 /// TopicForwarder creates its subscriptions and publishers directly on the ROS
 /// node it is given. It does not own a LiveKit room; ROS Portal keeps room
 /// lifecycle at the edge and forwards inbound remote data tracks here.
-class OutboundAudioTrack;
-class InboundAudioTrack;
-
 class TopicForwarder {
 public:
   /// @brief ROS interfaces used without retaining the enclosing node.
@@ -187,7 +185,8 @@ public:
     std::vector<std::regex> incoming_topic_patterns;
     /// @brief LiveKit video and audio tracks republished on ROS, keyed by
     /// normalized track name. Video becomes `sensor_msgs/CompressedImage` and
-    /// audio becomes `foxglove_msgs/RawAudio`. Media tracks match by exact
+    /// audio becomes `foxglove_msgs/RawAudio`, or the `audio_common_msgs` type
+    /// already on the topic. Media tracks match by exact
     /// name only, never by regex.
     std::unordered_map<std::string, IncomingMediaTopic> incoming_media_topics;
     /// @brief Regex patterns for inbound tracks whose republished ROS topic
@@ -239,7 +238,8 @@ public:
     /// topic.
     std::function<livekit::Result<std::shared_ptr<VideoTrackSink>, std::string>(const std::string&, int, int)>
         publish_video_track;
-    /// @brief Publish a native audio track. Empty sink signals a failure.
+    /// @brief Publish a native audio track. Returns an empty sink when the room
+    /// is unavailable and throws when publishing fails.
     PublishAudioTrack publish_audio_track;
     /// @brief LiveKit schema operations owned by the embedded schema manager.
     SchemaManager::LiveKitMethods schema;
@@ -361,7 +361,7 @@ private:
 
   /// @brief Create the appropriate ROS subscriber for @p topic_type.
   void createSubscriber(const std::string& topic_name, const std::string& topic_type);
-  /// @brief Subscribe to raw PCM or Opus and enqueue it for native audio capture.
+  /// @brief Subscribe to RawAudio, CompressedAudio (Opus), or audio_common audio and enqueue it for native audio capture.
   void createAudioSubscriber(const std::string& topic_name, std::string_view topic_type);
   /// @brief Refresh source presence even when the topic name and type list is unchanged.
   void refreshAudioPublishers();
@@ -587,6 +587,8 @@ private:
   diagnostics::DiagnosticsManagerFns diagnostics_;
   /// @brief Reentrant callback group for outbound ROS subscriptions.
   rclcpp::CallbackGroup::SharedPtr callback_group_;
+  /// @brief Mutually exclusive callback group for audio subscriptions, so chunks of a stream stay in order.
+  rclcpp::CallbackGroup::SharedPtr audio_callback_group_;
   /// @brief Logger borrowed from the ROS node.
   rclcpp::Logger logger_;
   /// @brief Clock used for throttled logging in subscription callbacks.
@@ -601,7 +603,7 @@ private:
   std::unordered_map<std::string, std::shared_ptr<ImageTopicState>> image_topic_states_;
   /// @brief Outbound audio state protected by outbound_topics_mutex_.
   std::unordered_map<std::string, std::shared_ptr<OutboundAudioTrack>> outbound_audio_tracks_;
-  /// @brief Outbound-matched Foxglove audio topics, kept after a reap so a returning source resubscribes.
+  /// @brief Outbound-matched audio topics, kept after a reap so a returning source resubscribes.
   std::unordered_set<std::string> outbound_audio_topics_;
   /// @brief Protects admitted audio readers and their recently retired writer GIDs.
   std::mutex inbound_audio_mutex_;

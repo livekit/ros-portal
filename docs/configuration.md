@@ -740,5 +740,3 @@ video_sources:
 Pattern and clock sources require a compatible GPU adapter, including a software
 Vulkan adapter for headless testing. GStreamer sources require the pipeline's
 runtime plugins instead.
-
-Audio topics are configured under `topics` as described in [Audio tracks](#audio-tracks).

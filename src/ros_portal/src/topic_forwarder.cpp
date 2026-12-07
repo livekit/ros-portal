@@ -16,6 +16,7 @@
 
 #include "ros_portal/topic_forwarder.hpp"
 
+#include <livekit/audio_stream.h>
 #include <livekit/data_track_stream.h>
 #include <livekit/remote_data_track.h>
 #include <livekit/remote_track_publication.h>
@@ -41,7 +42,7 @@
 #include <utility>
 #include <vector>
 
-#include "audio_tracks.hpp"
+#include "ros_portal/audio_tracks.hpp"
 #include "ros_portal/introspection/introspection_utils.hpp"
 #include "ros_portal/utils/generic_subscription.hpp"
 #include "ros_portal/utils/image_conversion.hpp"

@@ -276,6 +276,7 @@ livekit_set_runtime_rpath(ros2_cli_lib)
 # ROS Portal library
 # ---------------------------------------------------------------------------
 ament_auto_add_library(ros_portal_lib SHARED
+  src/audio_tracks.cpp
   src/capture_source_factory.cpp
   src/connection/connection_diagnostics.cpp
   src/connection/connection_manager.cpp
@@ -290,6 +291,7 @@ ament_auto_add_library(ros_portal_lib SHARED
   src/token_loader.cpp
   src/topic_forwarder.cpp
   src/topic_forwarder_audio.cpp
+  src/utils/audio_pcm.cpp
   src/utils/base64.cpp
   src/utils/config_mapping.cpp
   src/utils/image_conversion.cpp
@@ -308,7 +310,7 @@ target_include_directories(ros_portal_lib PUBLIC
   "$<BUILD_INTERFACE:${ROS_PORTAL_GENERATED_INCLUDE_DIR}>"
 )
 # Vendored CC0 MP3 decoder for audio_common_msgs input. SYSTEM keeps its warnings out of the build.
-target_include_directories(ros_portal_lib SYSTEM PUBLIC
+target_include_directories(ros_portal_lib SYSTEM PRIVATE
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/third_party/minimp3>"
 )
 target_link_libraries(ros_portal_lib

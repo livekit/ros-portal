@@ -21,7 +21,7 @@
 #include <iterator>
 #include <stdexcept>
 
-#include "audio_tracks.hpp"
+#include "ros_portal/audio_tracks.hpp"
 
 namespace ros_portal {
 namespace {

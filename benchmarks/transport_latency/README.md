@@ -174,6 +174,23 @@ jq -r '[.label, .rtt_ms.p50, .rtt_ms.p95, .rtt_ms.p99, .missed, .sent]
   | map(if . == null then "N/A" else . end) | @tsv' *-clean-*.json *-impaired-*.json
 ```
 
+### Plot local and remote clean results
+
+Use a Python environment that has Matplotlib installed. Save the single-machine
+probes as `<path>-local-<trial>.json`. Save the clean two-machine probes as
+`<path>-clean-<trial>.json`. Use `dds` for direct local DDS and `tailscale-dds`
+for remote DDS. Use `zenoh`, `mqtt`, `rosbridge`, and `livekit` for both runs.
+
+```bash
+python3 benchmarks/transport_latency/plot_latency.py \
+  --local build/transport-latency-local/results \
+  --remote build/transport-latency-two-host-20261207/results \
+  --output build/transport-latency-plots
+```
+
+The script pools the raw samples for each path and calculates p50, p95, and
+p99 from replies that met the deadline. It counts missed replies separately.
+
 ## Blog draft gaps
 
 - The draft has a feature table and no benchmark results. It leaves the

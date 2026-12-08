@@ -385,7 +385,7 @@ void TopicForwarder::createDataSubscriber(const std::string& topic_name, const s
     auto subscription = utils::createGenericSubscription(node_interfaces_.node_parameters, node_interfaces_.node_topics,
                                                          node_interfaces_.node_timers, topic_name, topic_type, qos,
                                                          std::move(callback), sub_options);
-    subscriptions_[topic_name] = OutboundSubscription{std::move(subscription), std::nullopt};
+    subscriptions_[topic_name] = OutboundSubscription{std::move(subscription), std::nullopt, nullptr};
   } catch (const std::exception& e) {
     data_topic_states_.erase(topic_name);
     diagnostic_state_.outbound_failures.fetch_add(1, std::memory_order_relaxed);
@@ -522,7 +522,7 @@ void TopicForwarder::subscribeVideoTopic(const std::string& topic_name, const ch
     auto subscription =
         rclcpp::create_subscription<MessageT>(node_interfaces_.node_parameters, node_interfaces_.node_topics,
                                               topic_name, qos, std::forward<CallbackT>(callback), sub_options);
-    subscriptions_[topic_name] = OutboundSubscription{std::move(subscription), std::nullopt};
+    subscriptions_[topic_name] = OutboundSubscription{std::move(subscription), std::nullopt, nullptr};
   } catch (const std::exception& e) {
     image_topic_states_.erase(topic_name);
     diagnostic_state_.outbound_failures.fetch_add(1, std::memory_order_relaxed);

@@ -94,6 +94,17 @@ bool readPcmMono(std::string_view format, int channels, const std::vector<std::u
   return true;
 }
 
+void mixToMono(const std::int16_t* interleaved, std::size_t frames, int channels, std::vector<std::int16_t>& samples) {
+  samples.resize(frames);
+  for (auto& sample : samples) {
+    int sum = 0;
+    for (int channel = 0; channel < channels; ++channel) {
+      sum += *interleaved++;
+    }
+    sample = static_cast<std::int16_t>(sum / channels);
+  }
+}
+
 void writePcm16(const std::vector<std::int16_t>& samples, std::vector<std::uint8_t>& bytes) {
   bytes.resize(samples.size() * 2U);
   for (std::size_t i = 0; i < samples.size(); ++i) {

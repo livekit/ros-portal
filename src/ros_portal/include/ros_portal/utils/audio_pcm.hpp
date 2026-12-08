@@ -25,7 +25,7 @@
 namespace ros_portal {
 
 constexpr int kOutboundAudioChannels = 1;
-/// @brief Largest input channel count.
+/// @brief Largest input channel count, the range of AudioInfo's uint8 field.
 constexpr int kMaxAudioChannels = 255;
 constexpr std::chrono::milliseconds kAudioFramePeriod{10};
 constexpr std::chrono::milliseconds kAudioQueueDuration{100};
@@ -46,6 +46,13 @@ bool readPcm16(const std::vector<std::uint8_t>& bytes, std::vector<std::int16_t>
 /// @return False for an unknown format, a zero channel count, or a partial or empty input.
 bool readPcmMono(std::string_view format, int channels, const std::vector<std::uint8_t>& bytes,
                  std::vector<std::int16_t>& samples);
+
+/// @brief Average interleaved 16-bit frames to mono.
+/// @param interleaved First sample of `frames * channels` samples.
+/// @param frames Sample frames to read.
+/// @param channels Interleaved channel count, at least 1.
+/// @param samples Receives one sample per frame.
+void mixToMono(const std::int16_t* interleaved, std::size_t frames, int channels, std::vector<std::int16_t>& samples);
 
 /// @brief Encode signed 16-bit samples in Foxglove's little-endian byte order.
 void writePcm16(const std::vector<std::int16_t>& samples, std::vector<std::uint8_t>& bytes);

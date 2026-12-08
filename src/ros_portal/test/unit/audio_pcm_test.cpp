@@ -16,7 +16,9 @@
 
 #include <gtest/gtest.h>
 
+#include <fstream>
 #include <future>
+#include <iterator>
 #include <stdexcept>
 
 #include "ros_portal/audio_tracks.hpp"
@@ -57,6 +59,12 @@ TEST(AudioPcmFormatTest, DecodesGStreamerFormatsAndMixesToMono) {
   EXPECT_FALSE(readPcmMono("S16LE", 0, {0, 0}, mono));
   EXPECT_FALSE(readPcmMono("S16LE", 1, {}, mono));
   EXPECT_FALSE(readPcmMono("F64LE", 1, std::vector<std::uint8_t>(8U), mono));
+}
+
+TEST(AudioPcmFormatTest, AudioInfoTopicIsTheSiblingAudioInfo) {
+  EXPECT_EQ(audioInfoTopic("/mic/audio"), "/mic/audio_info");
+  EXPECT_EQ(audioInfoTopic("/mic/audio_stamped"), "/mic/audio_info");
+  EXPECT_EQ(audioInfoTopic("/audio"), "/audio_info");
 }
 
 TEST(AudioPcmQueueTest, AssemblesFramesAcrossChunks) {
@@ -223,6 +231,67 @@ TEST(OutboundAudioTrackTest, RawAudioMixesChannelsToMono) {
   EXPECT_EQ(track.enqueue(chunk), AudioPcmQueue::PushResult::Accepted);
   ASSERT_EQ(frame.wait_for(2s), std::future_status::ready);
   EXPECT_EQ(frame.get(), std::vector<std::int16_t>(160U, 200));
+  EXPECT_EQ(captured.rate(), 16000);
+}
+
+audio_common_msgs::msg::AudioInfo audioInfo(std::string coding, std::string sample_format, std::uint32_t rate,
+                                            std::uint8_t channels) {
+  audio_common_msgs::msg::AudioInfo info;
+  info.coding_format = std::move(coding);
+  info.sample_format = std::move(sample_format);
+  info.sample_rate = rate;
+  info.channels = channels;
+  return info;
+}
+
+TEST(OutboundAudioTrackTest, AudioDataWaitsForAudioInfoThenMixesWaveToMono) {
+  using namespace std::chrono_literals;
+  std::atomic<std::uint64_t> publish_failures{0};
+  std::atomic<std::uint64_t> capture_failures{0};
+  CapturedAudio captured;
+  auto frame = captured.frame();
+  OutboundAudioTrack track(
+      "/mic/audio", captured.publish(), []() { return true; }, rclcpp::get_logger("outbound_audio_test"),
+      publish_failures, capture_failures, kAudioDataMsgType);
+  audio_common_msgs::msg::AudioData chunk;
+  // 160 stereo S16LE frames, each with left 100 and right 300.
+  for (int i = 0; i < 160; ++i) {
+    chunk.data.insert(chunk.data.end(), {100, 0, 0x2c, 0x01});
+  }
+  EXPECT_EQ(track.enqueue(chunk), AudioPcmQueue::PushResult::Invalid);
+  track.setInfo(audioInfo("mp4", "S16LE", 16000U, 2U));
+  EXPECT_EQ(track.enqueue(chunk), AudioPcmQueue::PushResult::Invalid);
+  track.setInfo(audioInfo("wave", "S16LE", 16000U, 2U));
+  audio_common_msgs::msg::AudioDataStamped stamped;
+  stamped.audio = chunk;
+  EXPECT_EQ(track.enqueue(stamped), AudioPcmQueue::PushResult::Accepted);
+  ASSERT_EQ(frame.wait_for(2s), std::future_status::ready);
+  EXPECT_EQ(frame.get(), std::vector<std::int16_t>(160U, 200));
+  EXPECT_EQ(captured.rate(), 16000);
+}
+
+TEST(OutboundAudioTrackTest, DecodesMp3SplitAcrossChunks) {
+  using namespace std::chrono_literals;
+  std::ifstream file(ROS_PORTAL_TEST_DATA_DIR "/tone_500hz_16k_mono.mp3", std::ios::binary);
+  const std::vector<std::uint8_t> mp3{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+  ASSERT_GT(mp3.size(), 1000U);
+  std::atomic<std::uint64_t> publish_failures{0};
+  std::atomic<std::uint64_t> capture_failures{0};
+  CapturedAudio captured;
+  auto frame = captured.frame();
+  OutboundAudioTrack track(
+      "/mic/audio", captured.publish(), []() { return true; }, rclcpp::get_logger("outbound_audio_test"),
+      publish_failures, capture_failures, kAudioDataMsgType);
+  track.setInfo(audioInfo("mp3", "S16LE", 16000U, 1U));
+  // Odd chunk sizes cut frames, as GStreamer buffers do.
+  audio_common_msgs::msg::AudioData chunk;
+  for (std::size_t offset = 0; offset < mp3.size(); offset += 37U) {
+    chunk.data.assign(mp3.begin() + static_cast<std::ptrdiff_t>(offset),
+                      mp3.begin() + static_cast<std::ptrdiff_t>(std::min(offset + 37U, mp3.size())));
+    EXPECT_NE(track.enqueue(chunk), AudioPcmQueue::PushResult::Invalid) << offset;
+  }
+  ASSERT_EQ(frame.wait_for(2s), std::future_status::ready);
+  EXPECT_EQ(frame.get().size(), 160U);
   EXPECT_EQ(captured.rate(), 16000);
 }
 

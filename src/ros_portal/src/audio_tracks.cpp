@@ -20,6 +20,12 @@
 #include <livekit/remote_track_publication.h>
 #include <opus/opus.h>
 
+// Compile the vendored decoder once, in this translation unit.
+#define MINIMP3_IMPLEMENTATION
+#include <minimp3.h>
+
+#include <algorithm>
+#include <cctype>
 #include <exception>
 #include <rclcpp/logging.hpp>
 #include <utility>
@@ -33,7 +39,21 @@ using SteadyClock = std::chrono::steady_clock;
 constexpr auto kAudioPublishRetry = std::chrono::seconds(1);
 constexpr int kOpusRate = 48000;
 constexpr std::size_t kMaxOpusInputBytes = 16'384U;
+constexpr std::size_t kMaxMp3InputBytes = 16'384U;
+// Enough input for the decoder to find a frame when no valid header starts the buffer.
+constexpr int kMp3ResyncBytes = 2 * MAX_FREE_FORMAT_FRAME_SIZE + HDR_SIZE;
+
+/// @brief Compare ASCII text with a lowercase literal.
+bool equalsIgnoreCase(std::string_view left, std::string_view lowercase) {
+  return std::equal(left.begin(), left.end(), lowercase.begin(), lowercase.end(),
+                    [](char a, char b) { return std::tolower(static_cast<unsigned char>(a)) == b; });
+}
+
 } // namespace
+
+struct OutboundAudioTrack::Mp3Decoder {
+  mp3dec_t state{};
+};
 
 OutboundAudioTrack::OutboundAudioTrack(std::string topic, TopicForwarder::PublishAudioTrack publish,
                                        IsRoomAvailableFn available, rclcpp::Logger logger,
@@ -47,6 +67,7 @@ OutboundAudioTrack::OutboundAudioTrack(std::string topic, TopicForwarder::Publis
       publish_failures_(publish_failures),
       capture_failures_(capture_failures),
       decoder_(nullptr, opus_decoder_destroy),
+      mp3_(std::make_unique<Mp3Decoder>()),
       thread_(&OutboundAudioTrack::run, this) {}
 
 OutboundAudioTrack::~OutboundAudioTrack() { stop(); }
@@ -63,6 +84,81 @@ AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const foxglove_msgs::msg::
     return AudioPcmQueue::PushResult::Invalid;
   }
   return enqueuePcm(static_cast<int>(message.sample_rate));
+}
+
+AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const audio_common_msgs::msg::AudioData& message) {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  if (stopped_ || !available_()) {
+    return AudioPcmQueue::PushResult::Accepted;
+  }
+  if (info_ && equalsIgnoreCase(info_->coding_format, "mp3")) {
+    return enqueueMp3(message.data);
+  }
+  if (!info_ || !equalsIgnoreCase(info_->coding_format, "wave") ||
+      info_->sample_rate > static_cast<std::uint32_t>(kMaxAudioRate) ||
+      !readPcmMono(info_->sample_format, info_->channels, message.data, pcm_)) {
+    resetInput();
+    return AudioPcmQueue::PushResult::Invalid;
+  }
+  return enqueuePcm(static_cast<int>(info_->sample_rate));
+}
+
+AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const audio_common_msgs::msg::AudioDataStamped& message) {
+  return enqueue(message.audio);
+}
+
+void OutboundAudioTrack::setInfo(const audio_common_msgs::msg::AudioInfo& info) {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  // audio_capture republishes the same info every 5 s; only a real change resets the decoder.
+  if (info_ != info) {
+    info_ = info;
+    resetInput();
+  }
+}
+
+AudioPcmQueue::PushResult OutboundAudioTrack::enqueueMp3(const std::vector<std::uint8_t>& data) {
+  if (data.empty() || data.size() > kMaxMp3InputBytes) {
+    resetInput();
+    return AudioPcmQueue::PushResult::Invalid;
+  }
+  mp3_input_.insert(mp3_input_.end(), data.begin(), data.end());
+  mp3_pcm_.resize(MINIMP3_MAX_SAMPLES_PER_FRAME);
+  auto result = AudioPcmQueue::PushResult::Accepted;
+  std::size_t offset = 0;
+  while (offset < mp3_input_.size()) {
+    const auto* input = mp3_input_.data() + offset;
+    const auto remaining = static_cast<int>(mp3_input_.size() - offset);
+    // ROS chunks split MP3 frames. The decoder drops its sync on a cut frame, so wait for the whole
+    // frame and the next header. Without a valid header, wait for enough input to resync.
+    int needed = kMp3ResyncBytes;
+    if (remaining >= HDR_SIZE && hdr_valid(input) != 0) {
+      const int frame_bytes = hdr_frame_bytes(input, mp3_->state.free_format_bytes);
+      needed = frame_bytes > 0 ? frame_bytes + hdr_padding(input) + HDR_SIZE : kMp3ResyncBytes;
+    }
+    if (remaining < needed) {
+      break;
+    }
+    mp3dec_frame_info_t frame{};
+    const int samples = mp3dec_decode_frame(&mp3_->state, input, remaining, mp3_pcm_.data(), &frame);
+    if (frame.frame_bytes <= 0) {
+      break;
+    }
+    offset += static_cast<std::size_t>(frame.frame_bytes);
+    // Zero samples means skipped tag data or a frame without its bit reservoir.
+    if (samples <= 0 || frame.channels <= 0) {
+      continue;
+    }
+    mixToMono(mp3_pcm_.data(), static_cast<std::size_t>(samples), frame.channels, pcm_);
+    const auto pushed = enqueuePcm(frame.hz);
+    if (pushed == AudioPcmQueue::PushResult::Invalid) {
+      return pushed;
+    }
+    if (pushed == AudioPcmQueue::PushResult::Overflow) {
+      result = pushed;
+    }
+  }
+  mp3_input_.erase(mp3_input_.begin(), mp3_input_.begin() + static_cast<std::ptrdiff_t>(offset));
+  return result;
 }
 
 AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const foxglove_msgs::msg::CompressedAudio& message) {
@@ -120,6 +216,8 @@ void OutboundAudioTrack::resetInput() {
   if (decoder_) {
     (void)opus_decoder_ctl(decoder_.get(), OPUS_RESET_STATE);
   }
+  mp3dec_init(&mp3_->state);
+  mp3_input_.clear();
 }
 
 void OutboundAudioTrack::discard() {

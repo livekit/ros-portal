@@ -205,7 +205,7 @@ and inbound track readers.
 | `inbound.audio_readers_alive` | Number of running audio readers. A reader gets decoded audio from LiveKit. |
 | `inbound.audio_stream_failures` | Total errors while setting up, pausing, resuming, or reading incoming audio. Includes invalid audio frames and failed ROS publishes. |
 | `outbound.audio_tracks` | Number of audio tracks that ROS Portal published to LiveKit. |
-| `outbound.audio_rejected_frame_chunks` | Total audio messages that ROS Portal rejected. Causes include invalid audio data, too much data, or an unsupported format. |
+| `outbound.audio_rejected_frame_chunks` | Total audio messages that ROS Portal rejected. Causes include invalid audio data, too much data, an unsupported format, or a missing `AudioInfo` message. |
 | `outbound.audio_queue_drops` | Total times the outbound queue filled and ROS Portal dropped its oldest samples. |
 | `outbound.audio_publish_failures` | Total errors while subscribing to a ROS audio topic or publishing or removing its LiveKit track. |
 | `outbound.audio_capture_failures` | Total errors while sending audio frames to a published LiveKit track. |

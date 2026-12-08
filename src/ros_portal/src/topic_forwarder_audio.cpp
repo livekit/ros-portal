@@ -37,6 +37,11 @@ const char* rejectReason(std::string_view type) {
   if (type == kCompressedAudioMsgType) {
     return "CompressedAudio must be one opus packet of at most 100 ms per message";
   }
+  if (isAudioCommonMessageType(type)) {
+    return "AudioData needs a sibling audio_info AudioInfo with coding_format wave or mp3, a sample_format of "
+           "S8, U8, S16LE, S16BE, S24LE, S32LE or F32LE, 8 to 48 kHz in 100 Hz steps, an unchanged rate, and at "
+           "most 100 ms per message";
+  }
   return "RawAudio must be pcm-s16 at 8 to 48 kHz in 100 Hz steps, at an unchanged rate, with at most 100 ms per "
          "message";
 }
@@ -88,7 +93,36 @@ void TopicForwarder::createAudioSubscriber(const std::string& topic_name, std::s
       }
     };
     rclcpp::SubscriptionBase::SharedPtr subscription;
-    if (topic_type == kCompressedAudioMsgType) {
+    rclcpp::SubscriptionBase::SharedPtr info_subscription;
+    if (isAudioCommonMessageType(topic_type)) {
+      const auto info_topic = audioInfoTopic(topic_name);
+      rclcpp::SubscriptionOptions info_options;
+      info_options.callback_group = audio_callback_group_;
+      info_subscription = rclcpp::create_subscription<audio_common_msgs::msg::AudioInfo>(
+          node_interfaces_.node_parameters, node_interfaces_.node_topics, info_topic, determineQoS(info_topic),
+          [this, weak_track](const audio_common_msgs::msg::AudioInfo& info, const rclcpp::MessageInfo& message_info) {
+            const auto current = weak_track.lock();
+            if (current && !isInboundPublication(message_info)) {
+              current->setInfo(info);
+            }
+          },
+          info_options);
+    }
+    if (topic_type == kAudioDataMsgType) {
+      subscription = rclcpp::create_subscription<audio_common_msgs::msg::AudioData>(
+          node_interfaces_.node_parameters, node_interfaces_.node_topics, topic_name, qos,
+          [forward](const audio_common_msgs::msg::AudioData& message, const rclcpp::MessageInfo& info) {
+            forward(message, info);
+          },
+          options);
+    } else if (topic_type == kAudioDataStampedMsgType) {
+      subscription = rclcpp::create_subscription<audio_common_msgs::msg::AudioDataStamped>(
+          node_interfaces_.node_parameters, node_interfaces_.node_topics, topic_name, qos,
+          [forward](const audio_common_msgs::msg::AudioDataStamped& message, const rclcpp::MessageInfo& info) {
+            forward(message, info);
+          },
+          options);
+    } else if (topic_type == kCompressedAudioMsgType) {
       subscription = rclcpp::create_subscription<foxglove_msgs::msg::CompressedAudio>(
           node_interfaces_.node_parameters, node_interfaces_.node_topics, topic_name, qos,
           [forward](const foxglove_msgs::msg::CompressedAudio& message, const rclcpp::MessageInfo& info) {
@@ -105,7 +139,8 @@ void TopicForwarder::createAudioSubscriber(const std::string& topic_name, std::s
     }
     const std::lock_guard<std::mutex> lock(outbound_topics_mutex_);
     outbound_audio_tracks_.emplace(topic_name, std::move(track));
-    subscriptions_.emplace(topic_name, OutboundSubscription{std::move(subscription), std::nullopt});
+    subscriptions_.emplace(topic_name,
+                           OutboundSubscription{std::move(subscription), std::nullopt, std::move(info_subscription)});
   } catch (const std::exception& error) {
     ++audio_publish_failures_;
     RCLCPP_ERROR(logger_, "Failed to subscribe to ROS audio '%s': %s", topic_name.c_str(), error.what());
@@ -196,16 +231,17 @@ bool TopicForwarder::onAudioTrackSubscribed(const std::shared_ptr<livekit::Track
         return false;
       }
     }
-    // ROS endpoints already on the topic must use RawAudio.
+    // Publish the audio type that ROS endpoints already use on the topic, else RawAudio.
     std::string output_type = kRawAudioMsgType;
     const auto topics = node_interfaces_.node_graph->get_topic_names_and_types();
     if (const auto existing = topics.find(*topic); existing != topics.end() && !existing->second.empty()) {
       const auto& types = existing->second;
-      if (types.size() != 1U || types.front() != kRawAudioMsgType) {
+      if (types.size() != 1U || (types.front() != kRawAudioMsgType && !isAudioCommonMessageType(types.front()))) {
         RCLCPP_WARN(logger_, "Ignoring LiveKit audio track '%s' from '%s' because incompatible ROS message type on %s",
                     track->name().c_str(), publisher_identity.c_str(), topic->c_str());
         return false;
       }
+      output_type = types.front();
     }
     const auto qos = utils::matchesAnyPattern(*topic, options_.best_effort_qos_topic_patterns)
                          ? rclcpp::QoS(rclcpp::SensorDataQoS())

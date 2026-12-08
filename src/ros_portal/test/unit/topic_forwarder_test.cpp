@@ -21,6 +21,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <audio_common_msgs/msg/audio_data.hpp>
+#include <audio_common_msgs/msg/audio_info.hpp>
 #include <chrono>
 #include <cstdint>
 #include <diagnostic_msgs/msg/diagnostic_status.hpp>
@@ -256,6 +258,42 @@ TEST_F(TopicForwarderTest, FoxgloveAudioOnOutboundPatternUsesNativeAudioTrack) {
   EXPECT_TRUE(spinUntil([&]() {
     publisher->publish(frame);
     return published_rate.load() == 48000;
+  }));
+}
+
+TEST_F(TopicForwarderTest, AudioCommonDataUsesItsSiblingAudioInfo) {
+  constexpr char topic[] = "/allowed/mic/audio";
+  std::atomic<int> published_rate{0};
+  auto methods = makeLiveKitMethods();
+  methods.publish_audio_track = [&published_rate](const std::string& name, int rate, int) {
+    if (name == "/allowed/mic/audio") {
+      published_rate.store(rate);
+    }
+    return TopicForwarder::AudioTrackSink{};
+  };
+  TopicForwarder forwarder(makeOptions(), nodeInterfaces(), std::move(methods), diagnostics_fns_);
+
+  // audio_capture latches its AudioInfo and repeats it every 5 s.
+  auto source = std::make_shared<rclcpp::Node>("external_audio_capture");
+  auto info_publisher = source->create_publisher<audio_common_msgs::msg::AudioInfo>(
+      "/allowed/mic/audio_info", rclcpp::QoS(rclcpp::KeepLast(1)).transient_local());
+  audio_common_msgs::msg::AudioInfo info;
+  info.channels = 1U;
+  info.sample_rate = 44100U;
+  info.sample_format = "S16LE";
+  info.coding_format = "wave";
+  info_publisher->publish(info);
+  auto publisher = source->create_publisher<audio_common_msgs::msg::AudioData>(topic, 10);
+  ASSERT_TRUE(waitForPublishers(topic, 1U));
+  ASSERT_TRUE(waitForPublishers("/allowed/mic/audio_info", 1U));
+  reconcileFromGraph(forwarder);
+  ASSERT_TRUE(spinUntil([&]() { return publisher->get_subscription_count() == 1U; }));
+
+  audio_common_msgs::msg::AudioData chunk;
+  chunk.data.assign(882U, 0U);
+  EXPECT_TRUE(spinUntil([&]() {
+    publisher->publish(chunk);
+    return published_rate.load() == 44100;
   }));
 }
 

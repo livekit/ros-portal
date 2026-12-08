@@ -20,7 +20,12 @@
 #include <livekit/remote_track_publication.h>
 #include <opus/opus.h>
 
+// Compile the vendored decoder once, in this translation unit.
+#define MINIMP3_IMPLEMENTATION
+#include <minimp3.h>
+
 #include <algorithm>
+#include <cctype>
 #include <exception>
 #include <rclcpp/create_publisher.hpp>
 #include <rclcpp/logging.hpp>
@@ -37,6 +42,15 @@ using WriteRegion = utils::AudioPcmQueue::WriteRegion;
 constexpr auto kAudioPublishRetry = std::chrono::seconds(1);
 constexpr int kOpusRate = 48000;
 constexpr std::size_t kMaxOpusInputBytes = 16'384U;
+constexpr std::size_t kMaxMp3InputBytes = 16'384U;
+// Enough input for the decoder to find a frame when no valid header starts the buffer.
+constexpr int kMp3ResyncBytes = 2 * MAX_FREE_FORMAT_FRAME_SIZE + HDR_SIZE;
+
+/// @brief Compare ASCII text with a lowercase literal.
+bool equalsIgnoreCase(std::string_view left, std::string_view lowercase) {
+  return std::equal(left.begin(), left.end(), lowercase.begin(), lowercase.end(),
+                    [](char a, char b) { return std::tolower(static_cast<unsigned char>(a)) == b; });
+}
 
 template <typename Message>
 rclcpp::PublisherBase::SharedPtr createPublisher(const TopicForwarder::NodeInterfaces& node, const std::string& topic,
@@ -48,6 +62,10 @@ rclcpp::PublisherBase::SharedPtr createPublisher(const TopicForwarder::NodeInter
   return publisher;
 }
 } // namespace
+
+struct OutboundAudioTrack::Mp3Decoder {
+  mp3dec_t state{};
+};
 
 OutboundAudioTrack::OutboundAudioTrack(std::string topic, TopicForwarder::PublishAudioTrack publish,
                                        IsRoomAvailableFn available, rclcpp::Logger logger,
@@ -61,6 +79,7 @@ OutboundAudioTrack::OutboundAudioTrack(std::string topic, TopicForwarder::Publis
       on_failure_(std::move(on_failure)),
       input_clock_(std::move(input_clock)),
       decoder_(nullptr, opus_decoder_destroy),
+      mp3_(std::make_unique<Mp3Decoder>()),
       thread_(&OutboundAudioTrack::run, this) {}
 
 OutboundAudioTrack::~OutboundAudioTrack() { stop(); }
@@ -93,6 +112,81 @@ utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const foxglove_msgs
     return true;
   });
   return finishEnqueue(result);
+}
+
+utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const audio_common_msgs::msg::AudioData& message) {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  if (stopped_ || !available_()) {
+    return utils::AudioPcmQueue::PushResult::Accepted;
+  }
+  if (info_ && equalsIgnoreCase(info_->coding_format, "mp3")) {
+    return enqueueMp3(message.data);
+  }
+  if (!info_ || !equalsIgnoreCase(info_->coding_format, "wave") ||
+      info_->sample_rate > static_cast<std::uint32_t>(utils::kMaxAudioRate) ||
+      !utils::readPcmMono(info_->sample_format, info_->channels, message.data, pcm_)) {
+    resetInput();
+    return utils::AudioPcmQueue::PushResult::Invalid;
+  }
+  return enqueuePcm(static_cast<int>(info_->sample_rate));
+}
+
+utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const audio_common_msgs::msg::AudioDataStamped& message) {
+  return enqueue(message.audio);
+}
+
+void OutboundAudioTrack::setInfo(const audio_common_msgs::msg::AudioInfo& info) {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  // audio_capture republishes the same info every 5 s; only a real change resets the decoder.
+  if (info_ != info) {
+    info_ = info;
+    resetInput();
+  }
+}
+
+utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueueMp3(const std::vector<std::uint8_t>& data) {
+  if (data.empty() || data.size() > kMaxMp3InputBytes) {
+    resetInput();
+    return utils::AudioPcmQueue::PushResult::Invalid;
+  }
+  mp3_input_.insert(mp3_input_.end(), data.begin(), data.end());
+  mp3_pcm_.resize(MINIMP3_MAX_SAMPLES_PER_FRAME);
+  auto result = utils::AudioPcmQueue::PushResult::Accepted;
+  std::size_t offset = 0;
+  while (offset < mp3_input_.size()) {
+    const auto* input = mp3_input_.data() + offset;
+    const auto remaining = static_cast<int>(mp3_input_.size() - offset);
+    // ROS chunks split MP3 frames. The decoder drops its sync on a cut frame, so wait for the whole
+    // frame and the next header. Without a valid header, wait for enough input to resync.
+    int needed = kMp3ResyncBytes;
+    if (remaining >= HDR_SIZE && hdr_valid(input) != 0) {
+      const int frame_bytes = hdr_frame_bytes(input, mp3_->state.free_format_bytes);
+      needed = frame_bytes > 0 ? frame_bytes + hdr_padding(input) + HDR_SIZE : kMp3ResyncBytes;
+    }
+    if (remaining < needed) {
+      break;
+    }
+    mp3dec_frame_info_t frame{};
+    const int samples = mp3dec_decode_frame(&mp3_->state, input, remaining, mp3_pcm_.data(), &frame);
+    if (frame.frame_bytes <= 0) {
+      break;
+    }
+    offset += static_cast<std::size_t>(frame.frame_bytes);
+    // Zero samples means skipped tag data or a frame without its bit reservoir.
+    if (samples <= 0 || frame.channels <= 0) {
+      continue;
+    }
+    utils::mixToMono(mp3_pcm_.data(), static_cast<std::size_t>(samples), frame.channels, pcm_);
+    const auto pushed = enqueuePcm(frame.hz);
+    if (pushed == utils::AudioPcmQueue::PushResult::Invalid) {
+      return pushed;
+    }
+    if (pushed == utils::AudioPcmQueue::PushResult::Overflow) {
+      result = pushed;
+    }
+  }
+  mp3_input_.erase(mp3_input_.begin(), mp3_input_.begin() + static_cast<std::ptrdiff_t>(offset));
+  return result;
 }
 
 utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const foxglove_msgs::msg::CompressedAudio& message) {
@@ -143,6 +237,11 @@ utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const foxglove_msgs
   return finishEnqueue(result);
 }
 
+utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueuePcm(int rate) {
+  prepareInput(rate);
+  return finishEnqueue(queue_.push(rate, utils::kOutboundAudioChannels, pcm_));
+}
+
 void OutboundAudioTrack::prepareInput(int rate) {
   if (publishing_ || input_clock_() - last_chunk_ > utils::kAudioInputTimeout) {
     queue_.clear();
@@ -170,6 +269,8 @@ void OutboundAudioTrack::resetInput() {
   if (decoder_) {
     (void)opus_decoder_ctl(decoder_.get(), OPUS_RESET_STATE);
   }
+  mp3dec_init(&mp3_->state);
+  mp3_input_.clear();
 }
 
 void OutboundAudioTrack::discard() {
@@ -285,7 +386,42 @@ InboundAudioTrack::Publish makeInboundAudioPublish(const TopicForwarder::NodeInt
     };
   }
 
-  throw std::invalid_argument("unsupported inbound audio type " + std::string(type));
+  // audio_common chunks carry no format, so publish it latched on the sibling AudioInfo topic.
+  std::shared_ptr<rclcpp::Publisher<audio_common_msgs::msg::AudioInfo>> info_publisher;
+  publishers.push_back(createPublisher(node, audioInfoTopic(topic),
+                                       rclcpp::QoS(rclcpp::KeepLast(1)).reliable().transient_local(), info_publisher));
+  auto info = std::make_shared<audio_common_msgs::msg::AudioInfo>();
+  info->sample_format = "S16LE";
+  info->coding_format = "wave";
+  const auto publish_info = [info_publisher, info](const livekit::AudioFrame& frame) {
+    const auto rate = static_cast<std::uint32_t>(frame.sampleRate());
+    const auto channels = static_cast<std::uint8_t>(frame.numChannels());
+    if (info->sample_rate != rate || info->channels != channels) {
+      info->sample_rate = rate;
+      info->channels = channels;
+      info->bitrate = rate * channels * 16U;
+      info_publisher->publish(*info);
+    }
+  };
+  if (type == kAudioDataStampedMsgType) {
+    std::shared_ptr<rclcpp::Publisher<audio_common_msgs::msg::AudioDataStamped>> publisher;
+    publishers.push_back(createPublisher(node, topic, qos, publisher));
+    auto message = std::make_shared<audio_common_msgs::msg::AudioDataStamped>();
+    return [publisher, message, clock, publish_info](const livekit::AudioFrame& frame) {
+      publish_info(frame);
+      message->header.stamp = clock->now();
+      utils::writePcm16(frame.data(), message->audio.data);
+      publisher->publish(*message);
+    };
+  }
+  std::shared_ptr<rclcpp::Publisher<audio_common_msgs::msg::AudioData>> publisher;
+  publishers.push_back(createPublisher(node, topic, qos, publisher));
+  auto message = std::make_shared<audio_common_msgs::msg::AudioData>();
+  return [publisher, message, publish_info](const livekit::AudioFrame& frame) {
+    publish_info(frame);
+    utils::writePcm16(frame.data(), message->data);
+    publisher->publish(*message);
+  };
 }
 
 InboundAudioTrack::InboundAudioTrack(Route route, Publish publish, std::vector<AudioWriterGid> writer_gids,

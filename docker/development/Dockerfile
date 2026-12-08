@@ -29,7 +29,9 @@ ENV USER=root
 ENV WS=/${WS_ROS}
 WORKDIR ${WS}
 
-RUN apt-get update && apt-get install -y \
+COPY scripts/apt-retry.sh /tmp/apt-retry.sh
+
+RUN sh /tmp/apt-retry.sh install -y \
     build-essential \
     ca-certificates \
     clangd \
@@ -70,8 +72,7 @@ RUN if [ "${INSTALL_CPP_TOOLS}" = "true" ]; then \
         > /etc/apt/sources.list.d/llvm-19.list && \
       echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] http://apt.llvm.org/${VERSION_CODENAME}/ llvm-toolchain-${VERSION_CODENAME}-22 main" \
         > /etc/apt/sources.list.d/llvm-22.list && \
-      apt-get update && \
-      apt-get install -y clang-format-22 clang-tidy-19 clang-tools-19 && \
+      sh /tmp/apt-retry.sh install -y clang-format-22 clang-tidy-19 clang-tools-19 && \
       ln -sf /usr/bin/clang-format-22 /usr/local/bin/clang-format && \
       ln -sf /usr/bin/clang-tidy-19 /usr/local/bin/clang-tidy && \
       ln -sf /usr/bin/run-clang-tidy-19 /usr/local/bin/run-clang-tidy && \
@@ -88,7 +89,7 @@ RUN curl -sSL --retry 3 --retry-delay 3 https://get.livekit.io/cli | bash
 # Upgrade the packages in the pinned base image first. ROS debs do not pin
 # the versions of their ROS dependencies, so a newer package from apt can need
 # symbols that an older base-image package does not have.
-RUN apt-get update && apt-get upgrade -y && apt-get install -y \
+RUN sh /tmp/apt-retry.sh upgrade -y && sh /tmp/apt-retry.sh install -y \
     ros-${ROS_DISTRO}-example-interfaces \
     ros-${ROS_DISTRO}-test-msgs \
     ros-${ROS_DISTRO}-turtlesim \
@@ -96,13 +97,16 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y \
 
 # The release capture bundle needs GStreamer plugins at runtime and a Vulkan
 # adapter for pattern/clock sources, including software Vulkan in headless CI.
-RUN apt-get update && apt-get install -y \
+# Resolve the development and runtime packages together to keep versions aligned.
+RUN sh /tmp/apt-retry.sh install -y \
     gstreamer1.0-libav \
     gstreamer1.0-plugins-bad \
     gstreamer1.0-plugins-base \
     gstreamer1.0-plugins-good \
     gstreamer1.0-plugins-ugly \
     gstreamer1.0-tools \
+    libgstreamer-plugins-base1.0-dev \
+    libgstreamer1.0-dev \
     mesa-vulkan-drivers && \
     rm -rf /var/lib/apt/lists/*
 
@@ -116,16 +120,13 @@ RUN if [ "${LIVEKIT_BUILD_SDK_FROM_SOURCE}" = "true" ]; then \
       . /etc/os-release && \
       echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] http://apt.llvm.org/${VERSION_CODENAME}/ llvm-toolchain-${VERSION_CODENAME}-21 main" \
         > /etc/apt/sources.list.d/llvm-21.list && \
-      apt-get update && \
-      apt-get install -y \
+      sh /tmp/apt-retry.sh install -y \
         clang-21 \
         libabsl-dev \
         libclang-21-dev \
         libcurl4-openssl-dev \
         libdrm-dev \
         libglib2.0-dev \
-        libgstreamer-plugins-base1.0-dev \
-        libgstreamer1.0-dev \
         libjpeg-dev \
         libprotobuf-dev \
         libssl-dev \
@@ -151,8 +152,7 @@ ENV PATH="/root/.cargo/bin:${PATH}"
 # Optional demo and simulation dependencies. Core CI disables these because
 # their release cadence is independent of ROS Portal and ROS distribution.
 RUN if [ "${INSTALL_SIMULATION_DEPS}" = "true" ]; then \
-      apt-get update && \
-      apt-get install -y \
+      sh /tmp/apt-retry.sh install -y \
         ros-${ROS_DISTRO}-foxglove-bridge \
         ros-${ROS_DISTRO}-joint-state-publisher \
         ros-${ROS_DISTRO}-nav2-bringup \
@@ -164,4 +164,4 @@ RUN if [ "${INSTALL_SIMULATION_DEPS}" = "true" ]; then \
     fi
 
 COPY ./scripts/setup-shell-env.sh /tmp/setup-shell-env.sh
-RUN chmod +x /tmp/setup-shell-env.sh && /tmp/setup-shell-env.sh && rm /tmp/setup-shell-env.sh
+RUN chmod +x /tmp/setup-shell-env.sh && /tmp/setup-shell-env.sh && rm /tmp/setup-shell-env.sh /tmp/apt-retry.sh

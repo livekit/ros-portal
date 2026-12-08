@@ -24,6 +24,7 @@ a YAML configuration file for runtime parameters.
     - [Data track encoding (`encoding`)](#data-track-encoding-encoding)
     - [Outbound video](#outbound-video)
     - [Inbound video](#inbound-video)
+    - [Audio tracks](#audio-tracks)
   - [Video Options](#video-options)
 
 ## Prerequisites
@@ -142,8 +143,10 @@ The configuration file path is resolved through the node's `config_path` ROS
 parameter. See [Running](./running.md) for more information.
 
 `config_path` is optional. When it is empty or omitted, ROS Portal applies a
-builtin default that forwards all topics bidirectionally (equivalent to
-[`all_topics.yaml`](../src/ros_portal/config/all_topics.yaml)).
+built-in configuration with the bidirectional pattern `.*`. See
+[`all_topics.yaml`](../src/ros_portal/config/all_topics.yaml). To receive audio
+or video tracks, use a configuration file with an inbound entry for each
+track name.
 
 Follow the examples below to get started quickly, or use the field reference
 further down to build out a full configuration file.
@@ -152,7 +155,8 @@ further down to build out a full configuration file.
 
 Complete configs in this repository:
 
-- [`all_topics.yaml`](../src/ros_portal/config/all_topics.yaml) — mirrors the builtin default applied when no `config_path` is provided; forwards all topics bidirectionally.
+- [`all_topics.yaml`](../src/ros_portal/config/all_topics.yaml) uses the same
+  bidirectional topic pattern as the built-in configuration.
 - [`ros_portal.yaml`](../src/ros_portal/config/ros_portal.yaml) — example package config used for development and integration testing.
 - [`turtle_sim_config.yaml`](../src/ros_portal_tutorials/config/turtle_sim_config.yaml)
   and
@@ -212,9 +216,9 @@ used to limit which streams cross ROS Portal for bandwidth reasons.
 
 | Field | Type | Required | Default | Description |
 |---|---:|---:|---:|---|
-| `topic` | string | yes | - | ROS topic pattern. Must be non-empty. Treated as an ECMAScript regex for the [DataTrack](https://docs.livekit.io/transport/data/data-tracks/) path; matched as a literal name for `max_rate_hz`, `latched`, `encoding`, and inbound video tracks. |
+| `topic` | string | yes | - | ROS topic pattern. Must be non-empty. Treated as an ECMAScript regex for outbound topics and inbound [DataTracks](https://docs.livekit.io/transport/data/data-tracks/). Matched as a literal name for `max_rate_hz`, `latched`, `encoding`, and inbound video and audio tracks. |
 | `direction` | string | yes | - | `in`, `out`, or `bidirectional`. |
-| `preserve_id` | boolean | no | `false` | Inbound topics only. Prefix the republished ROS topic with the publishing participant's identity. Applies to data tracks and video tracks. |
+| `preserve_id` | boolean | no | `false` | Inbound topics only. Prefix the republished ROS topic with the publishing participant's identity. Applies to data, video, and audio tracks. |
 | `max_rate_hz` | number | no | - | Outbound topics only. Cap (in Hz) on the rate samples are forwarded to LiveKit; samples arriving within one period of the last forwarded one are dropped (like `topic_tools throttle messages`). Literal topic names only. |
 | `latched` | boolean | no | `false` | Treat the topic as latched (see below). Literal topic names only. |
 | `enable_ros_topic_stats` | boolean | no | `false` | Outbound topics only. Enable ROS 2 topic statistics for subscriptions matching this topic pattern. |
@@ -504,15 +508,83 @@ Notes:
   within 0.5 s. The server then asks the sender for a key frame, so the first
   image arrives about one network round trip later. A `rosbag2` recorder
   counts as a subscriber.
-- ROS Portal unsubscribes from every remote audio track and from every video
-  track that does not match an inbound topic. The LiveKit SDK decodes each
-  subscribed track even when nothing reads it, so this saves bandwidth and
-  CPU.
+- If a remote audio or video track has no matching inbound topic, ROS Portal
+  unsubscribes. This saves bandwidth and stops the SDK from decoding unused
+  tracks.
 - The publisher uses reliable QoS with depth 10. If the output topic matches the
   `best_effort_qos_topics` ROS parameter, the publisher uses the sensor data QoS
   profile (best effort, depth 5).
 - The sender omits a frame_id longer than 255 bytes. The receiver then uses the
   fallback frame_id.
+
+#### Audio tracks
+
+ROS Portal uses LiveKit audio tracks for the ROS message types listed below.
+Set `direction: out` to send audio, `direction: in` to receive it, or
+`direction: bidirectional` to do both. Leave `latched` at its default value of
+`false` for audio. The `max_rate_hz` and `encoding` fields apply to data tracks.
+
+```yaml
+ros_portal:
+  version: "0.0.1"
+  topics:
+    - topic: "/robot/mic"
+      direction: out
+    - topic: "/operator/mic"
+      direction: in
+      preserve_id: true
+```
+
+##### Send audio
+
+ROS Portal names the LiveKit track after the ROS topic. Outbound topic patterns
+can match any of the supported audio types. For example, `.*` sends every
+supported audio topic as an audio track.
+
+PCM is uncompressed audio stored as numeric samples.
+
+- For `foxglove_msgs/msg/RawAudio`, use `pcm-s16` with signed, 16-bit,
+  little-endian samples. See the [Foxglove RawAudio schema](https://docs.foxglove.dev/docs/sdk/schemas/raw-audio).
+- For `foxglove_msgs/msg/CompressedAudio`, use `opus` with one complete Opus
+  packet per message. ROS Portal decodes the packet at 48 kHz. See the
+  [Foxglove CompressedAudio schema](https://docs.foxglove.dev/docs/sdk/schemas/compressed-audio).
+
+For `RawAudio` with more than one channel, send the channels interleaved. This
+means that samples for all channels alternate in the same message.
+
+Use a sample rate from 8 to 48 kHz in steps of 100 Hz. Keep the sample rate
+fixed while the stream runs. ROS Portal averages the input channels into one
+channel, called mono.
+
+Limit each `pcm-s16` or Opus message to 100 ms of audio. Limit each Opus
+message to 16 KiB. ROS Portal drops messages with unsupported formats and
+repeats the error message at most once every five seconds.
+
+ROS Portal queues up to 100 ms of audio for each outbound topic. It sends
+10 ms frames to LiveKit. If the queue fills, ROS Portal drops the oldest
+samples.
+
+##### Receive audio
+
+An incoming track name must exactly match an inbound or bidirectional topic.
+ROS Portal adds a leading slash to the track name if needed. With the
+configuration above, an `operator/mic` track from `operator-1` goes to
+`/operator_1/operator/mic`. Each output topic carries one audio track. Use
+`preserve_id` to give participants with the same track name separate topics.
+
+The LiveKit SDK decodes incoming audio to 48 kHz mono. ROS Portal publishes it
+as `foxglove_msgs/msg/RawAudio` with `pcm-s16`. If the topic already uses
+another message type, ROS Portal ignores the track and logs a warning. The
+message timestamp uses the receiver's ROS clock. The audio publisher uses
+reliable QoS with a depth of 10. If the output topic matches
+`best_effort_qos_topics`, it uses sensor data QoS.
+
+ROS Portal pauses delivery when the output topic has no external ROS subscriber.
+Its own outbound subscription does not count. A matching subscriber, such as
+a ROS bag recorder, resumes delivery within about half a second.
+
+See [audio track limits](limitations.md#audio-tracks) for upgrade and format
+details.
 
 ### Video Options
 
@@ -668,5 +740,3 @@ video_sources:
 Pattern and clock sources require a compatible GPU adapter, including a software
 Vulkan adapter for headless testing. GStreamer sources require the pipeline's
 runtime plugins instead.
-
-Audio options are currently not supported.

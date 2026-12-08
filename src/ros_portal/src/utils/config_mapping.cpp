@@ -63,11 +63,11 @@ std::unordered_map<std::string, OutboundEncoding> outboundEncodings(
 }
 
 /// @brief Collect inbound/bidirectional non-latched topics that may receive
-/// LiveKit video tracks, keyed by normalized literal topic name. Video tracks
-/// match by exact name, so regex metacharacters in `topic` are not expanded.
-std::unordered_map<std::string, TopicForwarder::IncomingVideoTopic> incomingVideoTopics(
+/// LiveKit video or audio tracks, keyed by normalized literal topic name. Media
+/// tracks match by exact name, so regex metacharacters in `topic` are not expanded.
+std::unordered_map<std::string, TopicForwarder::IncomingMediaTopic> incomingMediaTopics(
     const std::vector<ros_portal_config::TopicConfig>& topics) {
-  std::unordered_map<std::string, TopicForwarder::IncomingVideoTopic> video_topics;
+  std::unordered_map<std::string, TopicForwarder::IncomingMediaTopic> media_topics;
   for (const auto& topic_config : topics) {
     const bool inbound = topic_config.direction == ros_portal_config::Direction::In ||
                          topic_config.direction == ros_portal_config::Direction::Bidirectional;
@@ -78,9 +78,9 @@ std::unordered_map<std::string, TopicForwarder::IncomingVideoTopic> incomingVide
     if (!normalized_topic_name.has_value()) {
       continue;
     }
-    video_topics.emplace(*normalized_topic_name, TopicForwarder::IncomingVideoTopic{topic_config.preserve_id});
+    media_topics.emplace(*normalized_topic_name, TopicForwarder::IncomingMediaTopic{topic_config.preserve_id});
   }
-  return video_topics;
+  return media_topics;
 }
 
 /// @brief Collect configured DataTrack topic patterns that enable ROS topic
@@ -109,7 +109,7 @@ TopicForwarder::Options topicForwarderOptions(const std::vector<ros_portal_confi
   TopicForwarder::Options options;
   options.outgoing_topic_patterns = compileAndLog(outgoingTopicPatterns(topics), logger);
   options.incoming_topic_patterns = compileAndLog(incomingTopicPatterns(topics), logger);
-  options.incoming_video_topics = incomingVideoTopics(topics);
+  options.incoming_media_topics = incomingMediaTopics(topics);
   options.preserve_id_topic_patterns = compileAndLog(preserveIdTopicPatterns(topics), logger);
   options.best_effort_qos_topic_patterns = compileAndLog(best_effort_qos_topics, logger);
   options.ros_topic_stats_topic_patterns =

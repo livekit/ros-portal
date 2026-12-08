@@ -137,7 +137,7 @@ std::vector<std::string> outgoingTopicPatterns(const std::vector<ros_portal_conf
 
   for (const auto& topic_config : topics) {
     if (topic_config.latched) {
-      continue; // handled by LatchedTopicForwarder, not the DataTrack path
+      continue; // routed separately from DataTrack topics
     }
     if (topic_config.direction == ros_portal_config::Direction::Out ||
         topic_config.direction == ros_portal_config::Direction::Bidirectional) {
@@ -154,7 +154,7 @@ std::vector<std::string> incomingTopicPatterns(const std::vector<ros_portal_conf
 
   for (const auto& topic_config : topics) {
     if (topic_config.latched) {
-      continue; // handled by LatchedTopicForwarder, not the DataTrack path
+      continue; // routed separately from DataTrack topics
     }
     if (topic_config.direction == ros_portal_config::Direction::In ||
         topic_config.direction == ros_portal_config::Direction::Bidirectional) {

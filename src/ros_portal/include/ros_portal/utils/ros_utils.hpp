@@ -16,12 +16,16 @@
 
 #pragma once
 
+#include <rmw/types.h>
+
+#include <array>
 #include <builtin_interfaces/msg/time.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <rclcpp/logger.hpp>
+#include <rclcpp/node_interfaces/node_graph_interface.hpp>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -199,5 +203,16 @@ bool isRosTopicStatisticsTopic(const std::string& topic_name);
 /// @param topic_name Absolute ROS topic name.
 /// @return True when the last segment of @p topic_name starts with `_buf_`.
 bool isRmwBufferTopic(const std::string& topic_name);
+
+/// @brief Hidden topic suffix of the writer that rmw_fastrtps on Lyrical adds
+/// for each typed publisher of a message with buffer fields.
+inline constexpr char kRmwCpuBufferTopicSuffix[] = "/_buf_cpu";
+
+/// @brief Return the endpoint GIDs in @p after that are not in @p before.
+/// @param before Endpoints of a topic before the caller created its own.
+/// @param after Endpoints of the same topic afterwards.
+/// @return GIDs of the endpoints that the caller added, plus any other new ones.
+std::vector<std::array<std::uint8_t, RMW_GID_STORAGE_SIZE>> newEndpointGids(
+    const std::vector<rclcpp::TopicEndpointInfo>& before, const std::vector<rclcpp::TopicEndpointInfo>& after);
 
 } // namespace ros_portal::utils

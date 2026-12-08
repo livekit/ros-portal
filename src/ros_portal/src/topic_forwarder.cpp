@@ -16,7 +16,6 @@
 
 #include "ros_portal/topic_forwarder.hpp"
 
-#include <livekit/audio_stream.h>
 #include <livekit/data_track_stream.h>
 #include <livekit/remote_data_track.h>
 #include <livekit/remote_track_publication.h>
@@ -66,25 +65,6 @@ constexpr std::size_t kInboundVideoStreamCapacity = 2U;
 /// @brief How often inbound media tracks are paused or resumed to match ROS
 /// subscribers. Bounds the extra delay before a new subscriber gets frames.
 constexpr std::chrono::milliseconds kInboundMediaDemandInterval{500};
-/// @brief Hidden topic suffix of the writer that rmw_fastrtps on Lyrical adds
-/// for each typed publisher of a message with buffer fields.
-constexpr char kRmwCpuBufferTopicSuffix[] = "/_buf_cpu";
-
-/// @brief Return the endpoint GIDs in @p after that are not in @p before.
-std::vector<std::array<std::uint8_t, RMW_GID_STORAGE_SIZE>> newEndpointGids(
-    const std::vector<rclcpp::TopicEndpointInfo>& before, const std::vector<rclcpp::TopicEndpointInfo>& after) {
-  std::vector<std::array<std::uint8_t, RMW_GID_STORAGE_SIZE>> gids;
-  for (const auto& endpoint : after) {
-    const auto& gid = endpoint.endpoint_gid();
-    const bool existed = std::any_of(before.begin(), before.end(),
-                                     [&gid](const auto& previous) { return previous.endpoint_gid() == gid; });
-    if (!existed) {
-      gids.push_back(gid);
-    }
-  }
-  return gids;
-}
-
 /// @brief Return whether topic statistics should be enabled for a subscription.
 /// Never collect statistics about a statistics stream itself, which would
 /// recursively generate more statistics messages for broad patterns such as
@@ -936,12 +916,12 @@ bool TopicForwarder::onVideoTrackSubscribed(const RemoteVideoTrackDescriptor& de
                          : rclcpp::QoS(10);
     // The buffer writer reports no node name, so the writers that appear with
     // the new publisher identify it for echo suppression.
-    const auto buffer_topic_name = *ros_topic_name + kRmwCpuBufferTopicSuffix;
+    const auto buffer_topic_name = *ros_topic_name + utils::kRmwCpuBufferTopicSuffix;
     const auto buffer_writers_before = node_interfaces_.node_graph->get_publishers_info_by_topic(buffer_topic_name);
     publisher = rclcpp::create_publisher<sensor_msgs::msg::CompressedImage>(
         node_interfaces_.node_parameters, node_interfaces_.node_topics, *ros_topic_name, qos);
-    buffer_writer_gids = newEndpointGids(buffer_writers_before,
-                                         node_interfaces_.node_graph->get_publishers_info_by_topic(buffer_topic_name));
+    buffer_writer_gids = utils::newEndpointGids(
+        buffer_writers_before, node_interfaces_.node_graph->get_publishers_info_by_topic(buffer_topic_name));
   } catch (const std::exception& e) {
     diagnostic_state_.inbound_failures.fetch_add(1, std::memory_order_relaxed);
     RCLCPP_ERROR(logger_, "Failed to create ROS publisher '%s' for LiveKit video track '%s' from '%s': %s",
@@ -1005,116 +985,6 @@ void TopicForwarder::onVideoTrackUnsubscribed(const std::string& sid) {
   RCLCPP_INFO(logger_, "Stopped LiveKit-to-ROS video track '%s' from '%s' on ROS topic '%s'",
               track->options().track_name.c_str(), track->options().publisher_identity.c_str(),
               track->options().ros_topic_name.c_str());
-}
-
-bool TopicForwarder::onAudioTrackSubscribed(const std::shared_ptr<livekit::Track>& track,
-                                            const std::string& publisher_identity,
-                                            const std::shared_ptr<livekit::RemoteTrackPublication>& publication) {
-  if (!track || track->sid().empty()) {
-    return false;
-  }
-  const auto name = utils::normalizeTrackTopicName(track->name());
-  if (!name) {
-    return false;
-  }
-  const auto route = options_.incoming_media_topics.find(*name);
-  if (route == options_.incoming_media_topics.end()) {
-    RCLCPP_INFO(logger_,
-                "Ignoring LiveKit audio track '%s' from '%s' because no inbound topic entry has this exact name",
-                track->name().c_str(), publisher_identity.c_str());
-    return false;
-  }
-
-  try {
-    const auto topic = route->second.preserve_id ? utils::liveKitToRosTopicName(publisher_identity, *name)
-                                                 : utils::liveKitToRosTopicName(*name);
-    if (!topic) {
-      RCLCPP_WARN(logger_, "Ignoring LiveKit audio track '%s' from '%s' because ROS topic name resolution failed",
-                  track->name().c_str(), publisher_identity.c_str());
-      return false;
-    }
-    {
-      const std::lock_guard<std::mutex> lock(inbound_audio_mutex_);
-      if (inbound_audio_tracks_.count(track->sid()) != 0U) {
-        return true;
-      }
-      const auto already_admitted = [&topic](const auto& entry) { return entry.second->topic() == *topic; };
-      if (std::any_of(inbound_audio_tracks_.begin(), inbound_audio_tracks_.end(), already_admitted)) {
-        RCLCPP_WARN(logger_, "Ignoring LiveKit audio track '%s' from '%s' because another audio track already owns %s",
-                    track->name().c_str(), publisher_identity.c_str(), topic->c_str());
-        return false;
-      }
-    }
-    // ROS endpoints already on the topic must use RawAudio.
-    std::string output_type = kRawAudioMsgType;
-    const auto topics = node_interfaces_.node_graph->get_topic_names_and_types();
-    if (const auto existing = topics.find(*topic); existing != topics.end() && !existing->second.empty()) {
-      const auto& types = existing->second;
-      if (types.size() != 1U || types.front() != kRawAudioMsgType) {
-        RCLCPP_WARN(logger_, "Ignoring LiveKit audio track '%s' from '%s' because incompatible ROS message type on %s",
-                    track->name().c_str(), publisher_identity.c_str(), topic->c_str());
-        return false;
-      }
-    }
-    const auto qos = utils::matchesAnyPattern(*topic, options_.best_effort_qos_topic_patterns)
-                         ? rclcpp::QoS(rclcpp::SensorDataQoS())
-                         : rclcpp::QoS(10);
-    const auto buffer_topic = *topic + kRmwCpuBufferTopicSuffix;
-    const auto before = node_interfaces_.node_graph->get_publishers_info_by_topic(buffer_topic);
-    std::vector<rclcpp::PublisherBase::SharedPtr> publishers;
-    auto publish = makeInboundAudioPublish(node_interfaces_, *topic, output_type, qos, clock_, publishers);
-    auto gids = newEndpointGids(before, node_interfaces_.node_graph->get_publishers_info_by_topic(buffer_topic));
-    for (const auto& publisher : publishers) {
-      const auto& gid = publisher->get_gid();
-      AudioWriterGid writer_gid{};
-      std::copy_n(gid.data, writer_gid.size(), writer_gid.begin());
-      gids.push_back(writer_gid);
-    }
-
-    livekit::AudioStream::Options stream_options;
-    stream_options.capacity = 10U;
-    auto stream = livekit::AudioStream::fromTrack(track, stream_options);
-    if (!stream) {
-      RCLCPP_WARN(logger_, "Ignoring LiveKit audio track '%s' from '%s' because audio stream is unavailable",
-                  track->name().c_str(), publisher_identity.c_str());
-      return false;
-    }
-    auto has_consumer = [graph = node_interfaces_.node_graph, base = node_interfaces_.node_base, topic = *topic,
-                         output_type] {
-      const auto endpoints = graph->get_subscriptions_info_by_topic(topic);
-      return std::any_of(endpoints.begin(), endpoints.end(), [&](const auto& endpoint) {
-        // The Portal's own outbound subscription on a bidirectional route is
-        // an echo filter, not an audio consumer.
-        return endpoint.topic_type() == output_type &&
-               (endpoint.node_name() != base->get_name() || endpoint.node_namespace() != base->get_namespace());
-      });
-    };
-    auto reader = std::make_shared<InboundAudioTrack>(InboundAudioTrack::Route{*name, publisher_identity, *topic},
-                                                      std::move(publish), std::move(gids), std::move(stream),
-                                                      publication, livekit_methods_.is_room_available,
-                                                      std::move(has_consumer), clock_, logger_, audio_stream_failures_);
-    {
-      const std::lock_guard<std::mutex> lock(inbound_audio_mutex_);
-      inbound_audio_tracks_.emplace(track->sid(), reader);
-    }
-    try {
-      reader->start();
-    } catch (...) {
-      // Thread creation can throw; unregister so a retry is not short-circuited by the sid check above.
-      // The outer handler logs the error and counts the failure.
-      const std::lock_guard<std::mutex> lock(inbound_audio_mutex_);
-      inbound_audio_tracks_.erase(track->sid());
-      throw;
-    }
-    RCLCPP_INFO(logger_, "Subscribed to LiveKit audio '%s' from '%s' on ROS topic '%s' [%s]", name->c_str(),
-                publisher_identity.c_str(), topic->c_str(), output_type.c_str());
-    return true;
-  } catch (const std::exception& error) {
-    ++audio_stream_failures_;
-    RCLCPP_WARN(logger_, "Failed to receive LiveKit audio '%s' from '%s': %s", name->c_str(),
-                publisher_identity.c_str(), error.what());
-    return false;
-  }
 }
 
 bool TopicForwarder::isIncomingTopicAllowed(const std::string& topic_name) const {

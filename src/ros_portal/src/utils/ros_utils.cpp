@@ -16,6 +16,7 @@
 
 #include "ros_portal/utils/ros_utils.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
@@ -242,6 +243,20 @@ bool isRmwBufferTopic(const std::string& topic_name) {
   constexpr char kBufferSegmentPrefix[] = "_buf_";
   const auto segment_start = topic_name.rfind('/') + 1U;
   return topic_name.compare(segment_start, sizeof(kBufferSegmentPrefix) - 1U, kBufferSegmentPrefix) == 0;
+}
+
+std::vector<std::array<std::uint8_t, RMW_GID_STORAGE_SIZE>> newEndpointGids(
+    const std::vector<rclcpp::TopicEndpointInfo>& before, const std::vector<rclcpp::TopicEndpointInfo>& after) {
+  std::vector<std::array<std::uint8_t, RMW_GID_STORAGE_SIZE>> gids;
+  for (const auto& endpoint : after) {
+    const auto& gid = endpoint.endpoint_gid();
+    const bool existed = std::any_of(before.begin(), before.end(),
+                                     [&gid](const auto& previous) { return previous.endpoint_gid() == gid; });
+    if (!existed) {
+      gids.push_back(gid);
+    }
+  }
+  return gids;
 }
 
 } // namespace ros_portal::utils

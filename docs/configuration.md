@@ -583,6 +583,8 @@ ROS Portal pauses delivery when the output topic has no external ROS subscriber.
 Its own outbound subscription does not count. A matching subscriber, such as
 a ROS bag recorder, resumes delivery within about half a second.
 
+To test outbound audio, use the
+[microphone publisher](../src/test/test_utilities/README.md#microphone-publisher).
 See [audio track limits](limitations.md#audio-tracks) for upgrade and format
 details.
 

@@ -31,6 +31,7 @@ ament_auto_find_build_dependencies()
 
 install(PROGRAMS
   scripts/depth_time_offset_node.py
+  scripts/microphone_publisher.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -45,6 +46,10 @@ install(DIRECTORY launch/
   USE_SOURCE_PERMISSIONS
   PATTERN "__pycache__" EXCLUDE
   PATTERN "*.pyc" EXCLUDE
+)
+
+install(DIRECTORY config/
+  DESTINATION share/${PROJECT_NAME}/config
 )
 
 if(BUILD_TESTING)

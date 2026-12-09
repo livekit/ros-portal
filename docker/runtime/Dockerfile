@@ -35,10 +35,7 @@ ENV ROS_DISTRO=${ROS_DISTRO}
 # The base, good, bad, ugly, and libav plugin sets are exec_depend entries in
 # package.xml, so installing the Debian package below pulls them in. Do not add
 # them here; that would mask a missing dependency declaration in the package.
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends gstreamer1.0-x && \
-    rm -rf /var/lib/apt/lists/*
-
+COPY scripts/apt-retry.sh /tmp/apt-retry.sh
 COPY ${DEB_FILE} /tmp/ros-portal.deb
 COPY docker/runtime/ros-portal-entrypoint.sh /usr/local/bin/ros-portal-entrypoint.sh
 
@@ -60,12 +57,11 @@ RUN set -eu; \
       exit 1; \
     fi; \
     chmod 0755 /usr/local/bin/ros-portal-entrypoint.sh; \
-    apt-get update; \
     DEBIAN_FRONTEND=noninteractive \
-      apt-get install -y --no-install-recommends /tmp/ros-portal.deb; \
+      sh /tmp/apt-retry.sh install -y --no-install-recommends gstreamer1.0-x /tmp/ros-portal.deb; \
     dpkg-query --show --showformat='${Status}\n' "${expected_package}" \
       | grep -qx "install ok installed"; \
-    rm -f /tmp/ros-portal.deb; \
+    rm -f /tmp/ros-portal.deb /tmp/apt-retry.sh; \
     rm -rf /var/lib/apt/lists/*
 
 ENTRYPOINT ["/usr/local/bin/ros-portal-entrypoint.sh"]

@@ -2,6 +2,7 @@
 
 !scripts/
 !scripts/setup-shell-env.sh
+!scripts/apt-retry.sh
 
 !docker/
 !docker/development/

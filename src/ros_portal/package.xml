@@ -26,9 +26,12 @@
   <buildtool_depend>ros2_medkit_cmake</buildtool_depend>
 
   <depend>ament_index_cpp</depend>
+  <depend>audio_common_msgs</depend>
   <depend>diagnostic_msgs</depend>
   <depend>diagnostic_updater</depend>
+  <depend>foxglove_msgs</depend>
   <depend>geometry_msgs</depend>
+  <depend>libopus-dev</depend>
   <depend>libturbojpeg</depend>
   <depend>nlohmann-json-dev</depend>
   <depend>rclcpp</depend>

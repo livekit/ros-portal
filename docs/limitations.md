@@ -29,9 +29,42 @@ If this is a limitation of your ability to use ROS Portal, please raise an issue
 
 ## Audio Tracks
 
-No ROS2 message type is currently mapped to a LiveKit audio track. Candidate
-types include `audio_common_msgs/msg/AudioData` and raw PCM topics. ROS Portal
-unsubscribes from remote audio tracks, so it does not receive or decode them.
+### Upgrade behavior
+
+ROS Portal sends supported audio message types over LiveKit audio tracks.
+This includes topics matched by a broad pattern such as `.*`. If an existing
+client reads one of these topics from a data track, update the client to
+subscribe to a LiveKit audio track. See the
+[supported audio message types](configuration.md#audio-tracks).
+
+If the receiving ROS Portal uses the built-in `.*` configuration, give it an
+explicit inbound entry for each audio track name. The `.*` pattern matches
+incoming data tracks. Incoming audio tracks need exact topic names.
+
+### Audio formats
+
+ROS Portal sends and receives mono audio. Outbound sample rates must be between
+8 and 48 kHz in steps of 100 Hz. For example, MP3 streams at 11.025 or 22.05 kHz
+fall outside these steps. The first valid audio chunk fixes the sample rate
+for the current track. If you change the rate, restart ROS Portal to use
+the new rate.
+
+ROS Portal waits for the next MP3 frame header before it decodes the current
+frame. This adds about 24 to 72 ms of delay. For incoming audio, ROS Portal
+publishes uncompressed PCM at 48 kHz. See
+[Receive audio](configuration.md#receive-audio) for the ROS output types.
+
+### Topic names and formats
+
+An inbound audio track must match the configured topic name exactly. Each
+ROS output topic carries one incoming audio track. If participants use the
+same track name, set `preserve_id: true` to give each participant a separate
+ROS output topic.
+
+All `audio_common_msgs` audio topics in one ROS namespace share the same
+`audio_info` name. If audio sources use different formats, put them in
+separate namespaces. Start the typed ROS subscriber before the remote track
+arrives to select `AudioData` or `AudioDataStamped` output.
 
 ## ROS Distributions
 

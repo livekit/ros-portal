@@ -177,7 +177,7 @@ protected:
   void initializeRuntime(const std::string& topic_pattern_a, const std::string& topic_pattern_b,
                          const std::string& publish_topic_a, const std::string& publish_topic_b,
                          bool preserve_id_a = false, bool preserve_id_b = false, const std::string& encoding_a = "",
-                         const std::string& encoding_b = "") {
+                         const std::string& encoding_b = "", const std::string& extra_topics = "") {
     ASSERT_TRUE(configured()) << "LIVEKIT_URL, LIVEKIT_TOKEN_A, and LIVEKIT_TOKEN_B must be set";
 
     const auto [domain_id_a, domain_id_b] = testDomainIds();
@@ -188,9 +188,11 @@ protected:
                  ", ROS graph B domain_id=" + std::to_string(graph_b_->domain_id()));
 
     config_file_a_ = std::make_unique<TemporaryConfigFile>(
-        rosPortalConfigYaml(topic_pattern_a, preserve_id_a, "bidirectional", encoding_a), "ros_portal_test_e2e_a_");
+        rosPortalConfigYaml(topic_pattern_a, preserve_id_a, "bidirectional", encoding_a) + extra_topics,
+        "ros_portal_test_e2e_a_");
     config_file_b_ = std::make_unique<TemporaryConfigFile>(
-        rosPortalConfigYaml(topic_pattern_b, preserve_id_b, "bidirectional", encoding_b), "ros_portal_test_e2e_b_");
+        rosPortalConfigYaml(topic_pattern_b, preserve_id_b, "bidirectional", encoding_b) + extra_topics,
+        "ros_portal_test_e2e_b_");
 
     ros_portal_a_ = createRosPortal(*graph_a_, "/ros_portal_a_node", token_a_, config_file_a_->path().string());
     ros_portal_b_ = createRosPortal(*graph_b_, "/ros_portal_b_node", token_b_, config_file_b_->path().string());
@@ -236,7 +238,7 @@ protected:
         << "ROS Portal nodes did not discover each other in the LiveKit room";
   }
 
-  void initializeInboundOnlyRuntime(const std::string& topic_pattern) {
+  void initializeInboundOnlyRuntime(const std::string& topic_pattern, bool preserve_id = false) {
     ASSERT_TRUE(configured()) << "LIVEKIT_URL, LIVEKIT_TOKEN_A, and LIVEKIT_TOKEN_B must be set";
 
     const auto [domain_id_a, domain_id_b] = testDomainIds();
@@ -244,7 +246,7 @@ protected:
     graph_b_ = std::make_unique<ScopedRosGraph>(domain_id_b);
     SCOPED_TRACE("ROS graph B domain_id=" + std::to_string(graph_b_->domain_id()));
 
-    config_file_b_ = std::make_unique<TemporaryConfigFile>(rosPortalConfigYaml(topic_pattern, false, "in"),
+    config_file_b_ = std::make_unique<TemporaryConfigFile>(rosPortalConfigYaml(topic_pattern, preserve_id, "in"),
                                                            "ros_portal_schema_test_b_");
     ros_portal_b_ = createRosPortal(*graph_b_, "/ros_portal_b_node", token_b_, config_file_b_->path().string());
     ASSERT_NE(ros_portal_b_, nullptr);

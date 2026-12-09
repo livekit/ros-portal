@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <livekit/audio_frame.h>
 #include <livekit/data_track_frame.h>
 #include <livekit/data_track_schema.h>
 #include <livekit/result.h>
@@ -73,6 +74,33 @@ class Track;
 
 namespace ros_portal {
 
+/// @brief ROS type string for PCM topics routed through LiveKit audio tracks.
+inline constexpr const char* kRawAudioMsgType = "foxglove_msgs/msg/RawAudio";
+/// @brief ROS type string for compressed audio routed through LiveKit tracks.
+inline constexpr const char* kCompressedAudioMsgType = "foxglove_msgs/msg/CompressedAudio";
+
+/// @brief ROS type string for audio_common chunks described by a sibling AudioInfo topic.
+inline constexpr const char* kAudioDataMsgType = "audio_common_msgs/msg/AudioData";
+/// @brief ROS type string for stamped audio_common chunks described by a sibling AudioInfo topic.
+inline constexpr const char* kAudioDataStampedMsgType = "audio_common_msgs/msg/AudioDataStamped";
+
+/// @brief Return whether a ROS topic type carries audio_common chunks.
+inline bool isAudioCommonMessageType(std::string_view type) {
+  return type == kAudioDataMsgType || type == kAudioDataStampedMsgType;
+}
+
+/// @brief Return whether a ROS topic type can be routed as native audio.
+inline bool isAudioMessageType(std::string_view type) {
+  return type == kRawAudioMsgType || type == kCompressedAudioMsgType || isAudioCommonMessageType(type);
+}
+
+/// @brief Return the AudioInfo topic for an audio_common topic: `audio_info` in the same namespace.
+/// @param audio_topic Fully qualified audio topic, for example `/mic/audio`.
+/// @return The sibling info topic, for example `/mic/audio_info`.
+inline std::string audioInfoTopic(std::string_view audio_topic) {
+  return std::string(audio_topic.substr(0, audio_topic.rfind('/') + 1U)) + "audio_info";
+}
+
 /// @brief ROS type string for sensor image topics forwarded as video tracks.
 inline constexpr const char* kImageMsgType = "sensor_msgs/msg/Image";
 /// @brief ROS type string for JPEG image topics decoded and forwarded as video tracks.
@@ -82,6 +110,9 @@ inline constexpr const char* kCompressedImageMsgType = "sensor_msgs/msg/Compress
 inline constexpr std::size_t kDefaultMinQosDepth = 1U;
 /// @brief Default maximum subscription history depth after publisher aggregation.
 inline constexpr std::size_t kDefaultMaxQosDepth = 25U;
+
+class OutboundAudioTrack;
+class InboundAudioTrack;
 
 /// @brief Owns ROS topic forwarding between the ROS graph and LiveKit tracks.
 ///
@@ -100,7 +131,7 @@ public:
     rclcpp::node_interfaces::NodeLoggingInterface::SharedPtr node_logging;
     /// @brief Parameters required by typed topic factories and statistics.
     rclcpp::node_interfaces::NodeParametersInterface::SharedPtr node_parameters;
-    /// @brief Timer registry for video demand and topic statistics.
+    /// @brief Timer registry for media demand and topic statistics.
     rclcpp::node_interfaces::NodeTimersInterface::SharedPtr node_timers;
     /// @brief Publisher and subscription registry.
     rclcpp::node_interfaces::NodeTopicsInterface::SharedPtr node_topics;
@@ -139,8 +170,8 @@ public:
     std::function<void(const livekit::VideoFrame&, const VideoFrameStamp&)> capture_frame;
   };
 
-  /// @brief Configuration for one inbound video topic, matched by exact name.
-  struct IncomingVideoTopic {
+  /// @brief Configuration for one inbound video or audio topic, matched by exact name.
+  struct IncomingMediaTopic {
     /// @brief Prefix the republished ROS topic with the sender identity
     /// (config `preserve_id: true`).
     bool preserve_id{false};
@@ -152,10 +183,12 @@ public:
     std::vector<std::regex> outgoing_topic_patterns;
     /// @brief Regex patterns for LiveKit data tracks republished on ROS.
     std::vector<std::regex> incoming_topic_patterns;
-    /// @brief LiveKit video tracks republished on ROS as
-    /// `sensor_msgs/CompressedImage`, keyed by normalized track name. Video
-    /// tracks match by exact name only, never by regex.
-    std::unordered_map<std::string, IncomingVideoTopic> incoming_video_topics;
+    /// @brief LiveKit video and audio tracks republished on ROS, keyed by
+    /// normalized track name. Video becomes `sensor_msgs/CompressedImage` and
+    /// audio becomes `foxglove_msgs/RawAudio`, or the `audio_common_msgs` type
+    /// already on the topic. Media tracks match by exact
+    /// name only, never by regex.
+    std::unordered_map<std::string, IncomingMediaTopic> incoming_media_topics;
     /// @brief Regex patterns for inbound tracks whose republished ROS topic
     /// name is prefixed with the publishing participant's sanitized identity
     /// (config `preserve_id: true`).
@@ -185,6 +218,14 @@ public:
     std::chrono::milliseconds inactive_subscription_grace{std::chrono::seconds(30)};
   };
 
+  /// @brief Send one frame and release its published audio track on the worker.
+  struct AudioTrackSink {
+    std::function<void(const livekit::AudioFrame&)> capture_frame;
+    std::function<void()> unpublish;
+  };
+
+  using PublishAudioTrack = std::function<AudioTrackSink(const std::string&, int, int)>;
+
   /// @brief LiveKit-facing callbacks needed by the forwarder.
   struct LiveKitMethods {
     /// @brief Return whether the current room session allows forwarding work.
@@ -197,6 +238,9 @@ public:
     /// topic.
     std::function<livekit::Result<std::shared_ptr<VideoTrackSink>, std::string>(const std::string&, int, int)>
         publish_video_track;
+    /// @brief Publish a native audio track. Returns an empty sink when the room
+    /// is unavailable and throws when publishing fails.
+    PublishAudioTrack publish_audio_track;
     /// @brief LiveKit schema operations owned by the embedded schema manager.
     SchemaManager::LiveKitMethods schema;
   };
@@ -262,6 +306,15 @@ public:
   /// @brief Stop republishing a remote LiveKit video track by SID.
   void onVideoTrackUnsubscribed(const std::string& sid);
 
+  /// @brief Admit a remote audio track whose name exactly matches an inbound topic entry.
+  /// The room owner serializes admission and unsubscription callbacks.
+  bool onAudioTrackSubscribed(const std::shared_ptr<livekit::Track>& track, const std::string& publisher_identity,
+                              const std::shared_ptr<livekit::RemoteTrackPublication>& publication);
+  /// @brief Close the inbound audio stream and release its publisher.
+  void onAudioTrackUnsubscribed(const std::string& sid);
+  /// @brief Discard pending audio when the connection loses transport.
+  void discardOutboundAudio();
+
 private:
 #ifdef BUILD_TESTING
   FRIEND_TEST(TopicForwarderTest, QoSDefaultsToMinDepthBestEffortVolatile);
@@ -308,6 +361,22 @@ private:
 
   /// @brief Create the appropriate ROS subscriber for @p topic_type.
   void createSubscriber(const std::string& topic_name, const std::string& topic_type);
+  /// @brief Subscribe to RawAudio, CompressedAudio (Opus), or audio_common audio and enqueue it for native audio
+  /// capture.
+  void createAudioSubscriber(const std::string& topic_name, std::string_view topic_type);
+  /// @brief Refresh source presence even when the topic name and type list is unchanged.
+  void refreshAudioPublishers();
+  /// @brief Stop all outbound and inbound audio workers.
+  void stopAudioTracks();
+  /// @brief Pause or resume inbound audio according to ROS demand.
+  void updateInboundAudioDemand();
+  /// @brief Check whether an active inbound audio reader owns a ROS topic.
+  bool isReservedAudioTopic(const std::string& topic);
+  /// @brief Check whether a sample originated from an audio reader.
+  bool isInboundAudioPublication(const rmw_gid_t& gid);
+  /// @brief Report audio inventory and return whether an admitted reader stopped.
+  bool populateAudioStatus(diagnostic_updater::DiagnosticStatusWrapper& status);
+
   /// @brief Subscribe to a serialized ROS topic and forward CDR to LiveKit.
   void createDataSubscriber(const std::string& topic_name, const std::string& topic_type);
   /// @brief Subscribe to a ROS image topic and forward frames to LiveKit.
@@ -439,6 +508,8 @@ private:
     rclcpp::SubscriptionBase::SharedPtr handle;
     /// @brief First observation of zero matched publishers for the topic.
     std::optional<std::chrono::steady_clock::time_point> publishers_absent_since;
+    /// @brief Sibling AudioInfo subscription for an audio_common topic.
+    rclcpp::SubscriptionBase::SharedPtr audio_info;
   };
 
   /// @brief Per-track state for inbound LiveKit-to-ROS data forwarding.
@@ -517,6 +588,8 @@ private:
   diagnostics::DiagnosticsManagerFns diagnostics_;
   /// @brief Reentrant callback group for outbound ROS subscriptions.
   rclcpp::CallbackGroup::SharedPtr callback_group_;
+  /// @brief Mutually exclusive callback group for audio subscriptions, so chunks of a stream stay in order.
+  rclcpp::CallbackGroup::SharedPtr audio_callback_group_;
   /// @brief Logger borrowed from the ROS node.
   rclcpp::Logger logger_;
   /// @brief Clock used for throttled logging in subscription callbacks.
@@ -529,6 +602,20 @@ private:
   /// @brief Outbound image-topic state keyed by ROS topic name. Shared so a
   /// running callback keeps its state alive while the entry is reaped.
   std::unordered_map<std::string, std::shared_ptr<ImageTopicState>> image_topic_states_;
+  /// @brief Outbound audio state protected by outbound_topics_mutex_.
+  std::unordered_map<std::string, std::shared_ptr<OutboundAudioTrack>> outbound_audio_tracks_;
+  /// @brief Outbound-matched audio topics, kept after a reap so a returning source resubscribes.
+  std::unordered_set<std::string> outbound_audio_topics_;
+  /// @brief Protects admitted audio readers and their recently retired writer GIDs.
+  std::mutex inbound_audio_mutex_;
+  std::unordered_map<std::string, std::shared_ptr<InboundAudioTrack>> inbound_audio_tracks_;
+  std::vector<std::array<std::uint8_t, RMW_GID_STORAGE_SIZE>> retired_audio_gids_;
+  std::atomic<std::uint64_t> audio_rejected_{0};
+  std::atomic<std::uint64_t> audio_dropped_{0};
+  std::atomic<std::uint64_t> audio_publish_failures_{0};
+  std::atomic<std::uint64_t> audio_capture_failures_{0};
+  std::atomic<std::uint64_t> audio_stream_failures_{0};
+
   /// @brief Outbound data-topic state keyed by ROS topic name.
   std::unordered_map<std::string, DataTopicState> data_topic_states_;
   /// @brief Protects inbound data track state during setup and teardown.
@@ -546,7 +633,7 @@ private:
   /// @brief Periodic pause/resume check. The graph manager skips snapshots
   /// whose topic list did not change, so it does not report new subscribers
   /// on an existing topic.
-  rclcpp::TimerBase::SharedPtr video_demand_timer_;
+  rclcpp::TimerBase::SharedPtr media_demand_timer_;
   /// @brief Mutable state owned exclusively for diagnostics reporting.
   DiagnosticState diagnostic_state_;
 };

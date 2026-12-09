@@ -185,7 +185,8 @@ Reports outbound and inbound track inventory and cumulative forwarding failures,
 and raises an error when an outbound LiveKit writer is still pending or an
 inbound reader thread has stopped.
 
-**Source:** Outbound ROS subscriptions and LiveKit tracks, inbound DataTrack and VideoTrack readers, and forwarding outcomes
+The forwarder reads these values from its ROS subscriptions, LiveKit tracks,
+and inbound track readers.
 
 ### Status Levels
 
@@ -193,12 +194,21 @@ inbound reader thread has stopped.
 |---|---|---|
 | `OK` | `Topic forwarding healthy` | All currently tracked forwarding paths are available and no failures have been observed. |
 | `WARN` | `Topic forwarding failures or drops detected` | At least one cumulative forwarding failure, rejection, or drop counter is nonzero. |
-| `ERROR` | `One or more forwarding paths are unavailable` | An outbound data track is pending its writer, or an active inbound data or video track's reader thread has stopped. |
+| `ERROR` | `One or more forwarding paths are unavailable` | An outbound data track is pending its writer, or an active inbound data, video, or audio track's reader thread has stopped. |
 
 ### Key/Value Fields
 
 | Key | Value |
 |---|---|
+| `inbound.audio_tracks` | Number of incoming LiveKit audio tracks with a ROS publisher. |
+| `inbound.audio_tracks_paused` | Number of incoming audio tracks that ROS Portal paused because the output topic has no external subscriber. |
+| `inbound.audio_readers_alive` | Number of running audio readers. A reader gets decoded audio from LiveKit. |
+| `inbound.audio_stream_failures` | Total errors while setting up, pausing, resuming, or reading incoming audio. Includes invalid audio frames and failed ROS publishes. |
+| `outbound.audio_tracks` | Number of audio tracks that ROS Portal published to LiveKit. |
+| `outbound.audio_rejected_frame_chunks` | Total audio messages that ROS Portal rejected. Causes include invalid audio data, too much data, or an unsupported format. |
+| `outbound.audio_queue_drops` | Total times the outbound queue filled and ROS Portal dropped its oldest samples. |
+| `outbound.audio_publish_failures` | Total errors while subscribing to a ROS audio topic or publishing or removing its LiveKit track. |
+| `outbound.audio_capture_failures` | Total errors while sending audio frames to a published LiveKit track. |
 | `inbound.data_tracks` | Number of inbound LiveKit data tracks being republished. |
 | `inbound.failures` | Cumulative inbound failures, aggregating tracks rejected because no ROS type could be resolved, because they matched no topic pattern, or because a ROS topic name could not be produced, plus failures publishing inbound frames on ROS, invalid inbound JSON frames, empty inbound CDR payloads, streams that ended with a terminal error, and inbound schema validation rejections. Also counts inbound video tracks whose ROS publisher, frame stream, or reader thread could not be created, and video frames that failed JPEG encoding or ROS publication. |
 | `inbound.video_stamp_fallbacks` | Cumulative inbound video frames stamped with the receiver's ROS clock because the sender attached no `user_timestamp_us` frame metadata. A nonzero value means that `header.stamp` on those frames is not on the sender's clock. Senders that are not ROS Portal, such as browsers, cause this. |
@@ -217,8 +227,8 @@ and schema rejections additionally log both the remote and local schema SHA-256
 hashes.
 
 The counts of outbound tracks awaiting a LiveKit writer or video sink and of
-running inbound reader threads are not published as fields. They only raise the
-summary to the `ERROR` level described above.
+running inbound data and video reader threads are not published as fields.
+They only raise the summary to the `ERROR` level described above.
 
 ## `latched_topic_forwarder`
 

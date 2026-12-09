@@ -1,0 +1,307 @@
+/*
+ * Copyright 2026 LiveKit
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#include "ros_portal/audio_tracks.hpp"
+
+#include <livekit/audio_stream.h>
+#include <livekit/remote_track_publication.h>
+#include <opus/opus.h>
+
+#include <exception>
+#include <rclcpp/logging.hpp>
+#include <utility>
+
+#include "ros_portal/utils/reader_alive_guard.hpp"
+
+namespace ros_portal {
+
+namespace {
+using SteadyClock = std::chrono::steady_clock;
+constexpr auto kAudioPublishRetry = std::chrono::seconds(1);
+constexpr int kOpusRate = 48000;
+constexpr std::size_t kMaxOpusInputBytes = 16'384U;
+} // namespace
+
+OutboundAudioTrack::OutboundAudioTrack(std::string topic, TopicForwarder::PublishAudioTrack publish,
+                                       IsRoomAvailableFn available, rclcpp::Logger logger,
+                                       std::atomic<std::uint64_t>& publish_failures,
+                                       std::atomic<std::uint64_t>& capture_failures, std::string_view ros_type)
+    : topic_(std::move(topic)),
+      ros_type_(ros_type),
+      publish_(std::move(publish)),
+      available_(std::move(available)),
+      logger_(std::move(logger)),
+      publish_failures_(publish_failures),
+      capture_failures_(capture_failures),
+      decoder_(nullptr, opus_decoder_destroy),
+      thread_(&OutboundAudioTrack::run, this) {}
+
+OutboundAudioTrack::~OutboundAudioTrack() { stop(); }
+
+AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const foxglove_msgs::msg::RawAudio& message) {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  if (stopped_ || !available_()) {
+    return AudioPcmQueue::PushResult::Accepted;
+  }
+  if (message.format != "pcm-s16" || message.sample_rate > static_cast<std::uint32_t>(kMaxAudioRate) ||
+      message.number_of_channels > static_cast<std::uint32_t>(kMaxAudioChannels) ||
+      !readPcmMono("S16LE", static_cast<int>(message.number_of_channels), message.data, pcm_)) {
+    resetInput();
+    return AudioPcmQueue::PushResult::Invalid;
+  }
+  return enqueuePcm(static_cast<int>(message.sample_rate));
+}
+
+AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const foxglove_msgs::msg::CompressedAudio& message) {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  if (stopped_ || !available_()) {
+    return AudioPcmQueue::PushResult::Accepted;
+  }
+  if (SteadyClock::now() - last_chunk_ > kAudioQueueDuration) {
+    resetInput();
+  }
+  if (message.format != "opus" || message.data.empty() || message.data.size() > kMaxOpusInputBytes) {
+    resetInput();
+    return AudioPcmQueue::PushResult::Invalid;
+  }
+  const auto bytes = static_cast<opus_int32>(message.data.size());
+  const int samples = opus_packet_get_nb_samples(message.data.data(), bytes, kOpusRate);
+  if (samples <= 0 || samples > kOpusRate / 10) {
+    resetInput();
+    return AudioPcmQueue::PushResult::Invalid;
+  }
+  if (!decoder_) {
+    decoder_.reset(opus_decoder_create(kOpusRate, kOutboundAudioChannels, nullptr));
+  }
+  pcm_.resize(static_cast<std::size_t>(samples));
+  if (!decoder_ || opus_decode(decoder_.get(), message.data.data(), bytes, pcm_.data(), samples, 0) != samples) {
+    resetInput();
+    return AudioPcmQueue::PushResult::Invalid;
+  }
+  return enqueuePcm(kOpusRate);
+}
+
+AudioPcmQueue::PushResult OutboundAudioTrack::enqueuePcm(int rate) {
+  const auto now = SteadyClock::now();
+  if (now - last_chunk_ > kAudioQueueDuration) {
+    queue_.clear();
+  }
+  // The LiveKit AudioSource keeps its first rate, so a new rate cannot be forwarded.
+  if (queue_.rate() != 0 && rate != queue_.rate() && rate != logged_rate_change_) {
+    logged_rate_change_ = rate;
+    RCLCPP_ERROR(logger_, "Audio on '%s' changed sample rate from %d Hz to %d Hz; restart the node to forward it",
+                 topic_.c_str(), queue_.rate(), rate);
+  }
+  const auto result = queue_.push(rate, kOutboundAudioChannels, pcm_);
+  if (result == AudioPcmQueue::PushResult::Invalid) {
+    resetInput();
+    return result;
+  }
+  last_chunk_ = now;
+  changed_.notify_one();
+  return result;
+}
+
+void OutboundAudioTrack::resetInput() {
+  queue_.clear();
+  if (decoder_) {
+    (void)opus_decoder_ctl(decoder_.get(), OPUS_RESET_STATE);
+  }
+}
+
+void OutboundAudioTrack::discard() {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  resetInput();
+}
+
+void OutboundAudioTrack::stop() {
+  {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    stopped_ = true;
+    queue_.clear();
+  }
+  changed_.notify_one();
+  if (thread_.joinable()) {
+    thread_.join();
+  }
+}
+
+void OutboundAudioTrack::run() {
+  TopicForwarder::AudioTrackSink sink;
+  livekit::AudioFrame frame;
+  auto next_capture = SteadyClock::now();
+  auto next_publish = next_capture;
+  auto next_capture_warning = next_capture;
+
+  while (true) {
+    int rate = 0;
+    {
+      std::unique_lock<std::mutex> lock(mutex_);
+      changed_.wait(lock, [this]() { return stopped_ || queue_.ready(); });
+      changed_.wait_until(lock, next_capture, [this]() { return stopped_; });
+      if (stopped_) {
+        break;
+      }
+      if (!available_() || SteadyClock::now() - last_chunk_ > kAudioQueueDuration) {
+        queue_.clear();
+      }
+      if (!queue_.ready()) {
+        continue;
+      }
+      rate = queue_.rate();
+      if (frame.sampleRate() != rate) {
+        frame = livekit::AudioFrame::create(rate, kOutboundAudioChannels, rate / 100);
+      }
+      queue_.pop(frame.data());
+    }
+    const auto popped = SteadyClock::now();
+
+    if (!sink.capture_frame && SteadyClock::now() >= next_publish) {
+      next_publish = SteadyClock::now() + kAudioPublishRetry;
+      try {
+        sink = publish_(topic_, rate, kOutboundAudioChannels);
+      } catch (const std::exception& error) {
+        RCLCPP_WARN(logger_, "Failed to publish LiveKit audio track '%s': %s", topic_.c_str(), error.what());
+      }
+      published_.store(static_cast<bool>(sink.capture_frame));
+      if (sink.capture_frame) {
+        RCLCPP_INFO(logger_, "Published ROS audio '%s' as a LiveKit track (%d Hz mono)", topic_.c_str(), rate);
+      } else if (available_()) {
+        // An unavailable room returns an empty sink without failing.
+        ++publish_failures_;
+      }
+    }
+    const auto now = SteadyClock::now();
+    next_capture = (now >= next_capture + kAudioFramePeriod ? now : next_capture) + kAudioFramePeriod;
+    // Drop a frame that went stale while publish_ blocked.
+    if (sink.capture_frame && available_() && now - popped < kAudioQueueDuration) {
+      try {
+        sink.capture_frame(frame);
+      } catch (const std::exception& error) {
+        ++capture_failures_;
+        if (SteadyClock::now() >= next_capture_warning) {
+          next_capture_warning = SteadyClock::now() + std::chrono::seconds(5);
+          RCLCPP_WARN(logger_, "Failed to capture LiveKit audio for '%s': %s", topic_.c_str(), error.what());
+        }
+      }
+    }
+  }
+
+  if (sink.unpublish) {
+    try {
+      sink.unpublish();
+    } catch (const std::exception& error) {
+      ++publish_failures_;
+      RCLCPP_WARN(logger_, "Failed to unpublish LiveKit audio track '%s': %s", topic_.c_str(), error.what());
+    }
+  }
+}
+
+InboundAudioTrack::InboundAudioTrack(Route route, Publish publish, std::vector<AudioWriterGid> writer_gids,
+                                     std::shared_ptr<livekit::AudioStream> stream,
+                                     std::shared_ptr<livekit::RemoteTrackPublication> publication,
+                                     IsRoomAvailableFn available, std::function<bool()> has_consumer,
+                                     rclcpp::Clock::SharedPtr clock, rclcpp::Logger logger,
+                                     std::atomic<std::uint64_t>& failures)
+    : route_(std::move(route)),
+      publish_(std::move(publish)),
+      writer_gids_(std::move(writer_gids)),
+      stream_(std::move(stream)),
+      publication_(std::move(publication)),
+      available_(std::move(available)),
+      has_consumer_(std::move(has_consumer)),
+      clock_(std::move(clock)),
+      logger_(std::move(logger)),
+      failures_(failures) {}
+
+InboundAudioTrack::~InboundAudioTrack() { stop(); }
+
+void InboundAudioTrack::start() {
+  alive_.store(true);
+  try {
+    thread_ = std::thread(&InboundAudioTrack::run, this);
+  } catch (...) {
+    alive_.store(false);
+    throw;
+  }
+}
+
+void InboundAudioTrack::stop() {
+  bool was_stopped = false;
+  {
+    // Wait for an in-flight updateDemand so setEnabled never runs after stop.
+    const std::lock_guard<std::mutex> lock(demand_mutex_);
+    was_stopped = stopped_.exchange(true);
+  }
+  if (!was_stopped) {
+    stream_->close();
+  }
+  if (thread_.joinable()) {
+    thread_.join();
+  }
+}
+
+void InboundAudioTrack::updateDemand() {
+  const std::lock_guard<std::mutex> lock(demand_mutex_);
+  if (stopped_.load() || !available_()) {
+    wanted_.store(false);
+    return;
+  }
+  try {
+    const bool wanted = has_consumer_();
+    wanted_.store(wanted);
+    if (publication_ && wanted == paused_.load() &&
+        (publication_->setEnabled(wanted) || publication_->enabled() == wanted)) {
+      paused_.store(!wanted);
+    }
+  } catch (const std::exception& error) {
+    ++failures_;
+    RCLCPP_WARN_THROTTLE(logger_, *clock_, 5000, "Failed to change demand for LiveKit audio '%s' from '%s': %s",
+                         route_.name.c_str(), route_.identity.c_str(), error.what());
+  }
+}
+
+void InboundAudioTrack::run() {
+  const utils::ReaderAliveGuard alive(alive_);
+  try {
+    livekit::AudioFrameEvent event;
+    while (!stopped_.load() && stream_->read(event)) {
+      if (stopped_.load() || !available_() || paused_.load() || !wanted_.load()) {
+        continue;
+      }
+      const auto& frame = event.frame;
+      if (frame.sampleRate() <= 0 || frame.numChannels() <= 0 || frame.data().empty() ||
+          frame.data().size() % static_cast<std::size_t>(frame.numChannels()) != 0U) {
+        ++failures_;
+        continue;
+      }
+      // One failed ROS publish must not end the reader.
+      try {
+        publish_(frame);
+      } catch (const std::exception& error) {
+        ++failures_;
+        RCLCPP_WARN_THROTTLE(logger_, *clock_, 5000, "Failed to publish LiveKit audio '%s' from '%s' on ROS: %s",
+                             route_.name.c_str(), route_.identity.c_str(), error.what());
+      }
+    }
+  } catch (const std::exception& error) {
+    ++failures_;
+    RCLCPP_WARN(logger_, "LiveKit audio reader '%s' from '%s' failed: %s", route_.name.c_str(), route_.identity.c_str(),
+                error.what());
+  }
+}
+
+} // namespace ros_portal

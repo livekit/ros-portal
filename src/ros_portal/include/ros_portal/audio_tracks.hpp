@@ -16,6 +16,9 @@
 
 #pragma once
 
+#include <audio_common_msgs/msg/audio_data.hpp>
+#include <audio_common_msgs/msg/audio_data_stamped.hpp>
+#include <audio_common_msgs/msg/audio_info.hpp>
 #include <condition_variable>
 #include <foxglove_msgs/msg/compressed_audio.hpp>
 #include <foxglove_msgs/msg/raw_audio.hpp>
@@ -44,6 +47,13 @@ public:
   AudioPcmQueue::PushResult enqueue(const foxglove_msgs::msg::RawAudio& message);
   /// @brief Decode a complete Opus packet and enqueue its mono PCM.
   AudioPcmQueue::PushResult enqueue(const foxglove_msgs::msg::CompressedAudio& message);
+  /// @brief Decode an audio_common chunk with the last AudioInfo and enqueue its mono PCM.
+  /// @return Invalid until an AudioInfo with a supported format arrives.
+  AudioPcmQueue::PushResult enqueue(const audio_common_msgs::msg::AudioData& message);
+  /// @brief Decode the chunk of a stamped audio_common message. The stamp is not used.
+  AudioPcmQueue::PushResult enqueue(const audio_common_msgs::msg::AudioDataStamped& message);
+  /// @brief Store the format of later audio_common chunks. A format change resets decoder state.
+  void setInfo(const audio_common_msgs::msg::AudioInfo& info);
   /// @brief Return the ROS message type of the worker's subscription.
   std::string_view rosType() const { return ros_type_; }
   /// @brief Drop queued PCM on a connection or source discontinuity.
@@ -58,6 +68,8 @@ private:
   AudioPcmQueue::PushResult enqueuePcm(int rate);
   /// @brief Clear queued samples and decoder state with the worker mutex held.
   void resetInput();
+  /// @brief Decode buffered MP3 frames and enqueue them with the worker mutex held.
+  AudioPcmQueue::PushResult enqueueMp3(const std::vector<std::uint8_t>& data);
   /// @brief Pace complete frames and keep SDK calls on this worker.
   void run();
 
@@ -73,6 +85,11 @@ private:
   AudioPcmQueue queue_;
   std::vector<std::int16_t> pcm_;
   std::unique_ptr<OpusDecoder, void (*)(OpusDecoder*)> decoder_;
+  std::optional<audio_common_msgs::msg::AudioInfo> info_;
+  struct Mp3Decoder;
+  std::unique_ptr<Mp3Decoder> mp3_;
+  std::vector<std::uint8_t> mp3_input_;
+  std::vector<std::int16_t> mp3_pcm_;
   std::chrono::steady_clock::time_point last_chunk_{};
   int logged_rate_change_{0};
   bool stopped_{false};
@@ -144,7 +161,8 @@ private:
 /// @brief Create the ROS publishers for decoded inbound audio and return the per-frame publish step.
 /// @param node Interfaces of the node that owns the publishers.
 /// @param topic Resolved ROS output topic.
-/// @param type kRawAudioMsgType. Other types throw std::invalid_argument.
+/// @param type kRawAudioMsgType, kAudioDataMsgType, or kAudioDataStampedMsgType. The audio_common types also
+/// publish a latched AudioInfo on audioInfoTopic(topic) when the frame format changes.
 /// @param qos QoS of the audio publisher.
 /// @param clock Clock for message stamps.
 /// @param publishers Receives every created publisher, for writer GID registration.

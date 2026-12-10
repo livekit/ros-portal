@@ -17,6 +17,7 @@
 #include "ros_portal/utils/config_mapping.hpp"
 
 #include <regex>
+#include <utility>
 
 #include "ros_portal/utils/ros_utils.hpp"
 #include "ros_portal/utils/topic_matcher.hpp"
@@ -119,6 +120,36 @@ TopicForwarder::Options topicForwarderOptions(const std::vector<ros_portal_confi
   options.outbound_rate_limits = outboundRateLimits(topics);
   options.outbound_encodings = outboundEncodings(topics);
   return options;
+}
+
+std::vector<ros_portal_config::TopicConfig> agentTopicConfigs(
+    const std::vector<ros_portal_config::AgentConfig>& agents) {
+  std::vector<ros_portal_config::TopicConfig> topics;
+  for (const auto& agent : agents) {
+    if (agent.ros_audio_topic) {
+      ros_portal_config::TopicConfig topic;
+      topic.topic = *agent.ros_audio_topic;
+      topic.direction = ros_portal_config::Direction::Out;
+      topics.push_back(std::move(topic));
+    }
+    if (agent.agent_audio_track) {
+      ros_portal_config::TopicConfig topic;
+      topic.topic = *agent.agent_audio_track;
+      topic.direction = ros_portal_config::Direction::In;
+      topics.push_back(std::move(topic));
+    }
+  }
+  return topics;
+}
+
+std::unordered_set<std::string> gatedAudioTopics(const std::vector<ros_portal_config::AgentConfig>& agents) {
+  std::unordered_set<std::string> topics;
+  for (const auto& agent : agents) {
+    if (agent.ros_audio_topic) {
+      topics.insert(*agent.ros_audio_topic);
+    }
+  }
+  return topics;
 }
 
 std::vector<ServiceForwarder::ServiceRoute> outgoingServiceRoutes(

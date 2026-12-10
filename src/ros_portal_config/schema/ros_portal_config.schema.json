@@ -44,6 +44,13 @@
           "items": {
             "$ref": "#/$defs/videoSourceConfig"
           }
+        },
+        "agents": {
+          "description": "Agents that ROS Portal dispatches on a wake word. Only one agent runs at a time.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/agentConfig"
+          }
         }
       }
     }
@@ -73,6 +80,34 @@
     "nonemptyString": {
       "type": "string",
       "minLength": 1
+    },
+    "agentConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "dispatch_url", "wakeword_topic"],
+      "properties": {
+        "name": {
+          "description": "Agent name, unique in the agents list. Used in logs.",
+          "$ref": "#/$defs/nonemptyString"
+        },
+        "dispatch_url": {
+          "description": "URL that receives POST {\"room\", \"robot_identity\"} with the robot's room token on a detection, for example an Agents 2.0 route https://<project>.livekit.cloud/agents/<agent>/_/dispatch.",
+          "$ref": "#/$defs/nonemptyString",
+          "format": "uri"
+        },
+        "wakeword_topic": {
+          "description": "ROS topic of livekit_wakeword_msgs/msg/Detection messages that dispatch this agent.",
+          "$ref": "#/$defs/nonemptyString"
+        },
+        "ros_audio_topic": {
+          "description": "Fully qualified outbound ROS audio topic. ROS Portal sends it to the room only while this agent is dispatched or in the room. Must not also be an outbound entry in topics.",
+          "$ref": "#/$defs/nonemptyString"
+        },
+        "agent_audio_track": {
+          "description": "LiveKit audio track name of the agent speech. ROS Portal accepts it only from the agent participant it dispatched, and publishes it on the ROS topic of the same name as foxglove_msgs/msg/RawAudio.",
+          "$ref": "#/$defs/nonemptyString"
+        }
+      }
     },
     "positiveInteger": {
       "type": "integer",

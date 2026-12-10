@@ -301,6 +301,23 @@ bool parseBooleanValue(const YAML::Node & node, const std::string & path)
 {% for field in spec.fields %}
 {{ field_parse(spec, field) }}
 {% endfor %}
+{% if spec.cpp_name == "RosPortalConfig" %}
+  std::set<std::string> agent_names;
+  for (const auto & agent : value.agents) {
+    if (!agent_names.insert(agent.name).second) {
+      utils::fail(path, node, "unique agent names", agent.name);
+    }
+    if (!agent.ros_audio_topic) {
+      continue;
+    }
+    for (const auto & topic : value.topics) {
+      if (topic.topic == *agent.ros_audio_topic && topic.direction != Direction::In) {
+        utils::fail(
+          path, node, "ros_audio_topic absent from outbound topics", *agent.ros_audio_topic);
+      }
+    }
+  }
+{% endif %}
   return value;
 }
 

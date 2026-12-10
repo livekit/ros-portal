@@ -25,6 +25,7 @@ a YAML configuration file for runtime parameters.
     - [Outbound video](#outbound-video)
     - [Inbound video](#inbound-video)
     - [Audio tracks](#audio-tracks)
+    - [Wake word and agent dispatch](#wake-word-and-agent-dispatch)
   - [Video Options](#video-options)
 
 ## Prerequisites
@@ -72,6 +73,7 @@ metadata. The LiveKit Cloud development token server handles these grants.
 | Room name | `--room <name>` | Identifies the room to join. |
 | Identity | `--identity <identity>` | Identifies the ROS Portal participant. Example: `ros-portal-robot` |
 | `canUpdateOwnMetadata` | `--allow-update-metadata` | ROS Portal advertises its LiveKit participant with the `lk.robot` attribute set to `"true"`. |
+| `agentEndpoint` | none | Only for [wake word dispatch](#wake-word-and-agent-dispatch). Lets ROS Portal call the agent's dispatch route. |
 
 #### Literal token
 
@@ -192,6 +194,7 @@ All config lives under `ros_portal`.
 | `services` | list | no | `[]` | Service route declarations. |
 | `topics` | list | no | `[]` | Topic route declarations. |
 | `video_sources` | list | no | `[]` | Independent capture sources published as LiveKit video tracks. |
+| `agents` | list | no | `[]` | Agents that ROS Portal dispatches on wake word detections. See [Wake word and agent dispatch](#wake-word-and-agent-dispatch). |
 
 ### Services
 
@@ -608,6 +611,123 @@ To test outbound audio, use the
 [microphone publisher](../src/test/test_utilities/README.md#microphone-publisher).
 See [audio track limits](limitations.md#audio-tracks) for upgrade and format
 details.
+
+#### Wake word and agent dispatch
+
+The top-level `agents` list connects ROS Portal to
+[livekit-wakeword-ros](https://github.com/livekit/livekit-wakeword-ros). Each
+agent has its own wake word topic. On a detection, ROS Portal sends a dispatch
+request to the `dispatch_url` of that agent and unmutes its `ros_audio_topic`.
+
+| Field | Type | Required | Default | Description |
+|---|---:|---:|---:|---|
+| `name` | string | yes | - | Agent name. Must be unique in `agents`. ROS Portal uses it in logs. |
+| `dispatch_url` | string | yes | - | URL of the dispatch route. |
+| `wakeword_topic` | string | yes | - | ROS topic of `livekit_wakeword_msgs/msg/Detection` messages that dispatch this agent. |
+| `ros_audio_topic` | string | no | - | Fully qualified outbound ROS audio topic. ROS Portal sends it to the room only while this agent is dispatched or in the room. Must not also be an outbound entry in `topics`. |
+| `agent_audio_track` | string | no | - | LiveKit audio track of the agent speech. ROS Portal accepts it only from the agent participant that it dispatched, and publishes it on the ROS topic of the same name as `foxglove_msgs/msg/RawAudio`. |
+
+```yaml
+ros_portal:
+  version: "0.0.1"
+  agents:
+    - name: "hey-ros"
+      dispatch_url: "https://<project>.livekit.cloud/agents/hey-ros/_/dispatch"
+      wakeword_topic: "/wakeword/detected"
+      ros_audio_topic: "/audio/microphone"
+      agent_audio_track: "/agent/speech"
+    - name: "teleop"
+      dispatch_url: "https://<project>.livekit.cloud/agents/teleop/_/dispatch"
+      wakeword_topic: "/wakeword_teleop/detected"
+      ros_audio_topic: "/audio/microphone"
+      agent_audio_track: "/agent/speech"
+  topics:
+    # Always sent to the room, independent of the agents.
+    - topic: "/audio/another_microphone"
+      direction: out
+```
+
+To send an audio topic to the room at all times, put it in `topics` and not in
+`ros_audio_topic`. If the same topic is in both places with direction `out` or
+`bidirectional`, ROS Portal rejects the configuration.
+
+For a LiveKit Cloud agent that serves an Agents 2.0 route, the URL is
+`https://<project>.livekit.cloud/agents/<agent>/<deployment>/dispatch`. The
+deployment segment is `_` for a deployed agent. For an agent that runs under
+`lk agent dev --deployment dev`, the segment is `dev`.
+
+##### Dispatch request
+
+On a wake word, ROS Portal loads a fresh token from its token source and sends
+this request:
+
+```http
+POST <dispatch_url>
+Authorization: Bearer <robot room token>
+Content-Type: application/json
+
+{"room": "<room name>", "robot_identity": "<ROS Portal identity>"}
+```
+
+The route must return `201` on success. ROS Portal reads an optional
+`dispatch_id` from the JSON response and logs it. Any other status, a
+connection failure, or no response within 10 seconds is a failure. Any
+backend that implements this contract can serve the route.
+
+##### Token grant
+
+LiveKit Cloud agent routes accept only a token with an endpoint call grant for
+the agent, `agentEndpoint: {call: true, agentName: "<agent>"}`. Without the
+grant, the route returns `403`. Each token source adds the grant in a different
+way:
+
+- Literal token: `lk token create` has no flag for this grant. Mint the token
+  with the `livekit-api` Python package, as in the example below.
+- Endpoint token server: the backend adds
+  `with_agent_endpoint_grants(AgentEndpointGrants(call=True, agent_name="<agent>"))`
+  to the token it mints.
+- Development token server: LiveKit Cloud mints this token without the grant,
+  so wake word dispatch does not work with this source.
+
+```python
+from datetime import timedelta
+from livekit import api
+
+print(
+    api.AccessToken()
+    .with_identity("ros-portal")
+    .with_grants(api.VideoGrants(room_join=True, room="robo_room", can_update_own_metadata=True))
+    .with_agent_endpoint_grants(api.AgentEndpointGrants(call=True, agent_name="hey-ros"))
+    .with_ttl(timedelta(hours=24))
+    .to_jwt()
+)
+```
+
+A literal token is the same on each wake word, so its lifetime must cover the
+whole run of the robot.
+
+##### One agent at a time
+
+Only one agent runs at a time. ROS Portal ignores a wake word, and logs the
+name of the running agent, in these cases:
+
+- An agent participant is in the room.
+- An earlier dispatch waits for its agent. A dispatch waits up to 15 seconds.
+
+ROS Portal takes the first agent participant that joins after a dispatch as the
+dispatched agent. When that participant leaves, the agent session ends. If a
+dispatch fails, ROS Portal logs the error and ends the session.
+
+##### Audio gating
+
+The `ros_audio_topic` of an agent sends no audio before its first wake word,
+and ROS Portal does not publish its track until then. After the wake word, ROS
+Portal publishes or unmutes the track. When the agent session ends, ROS Portal
+mutes the track and drops ROS audio before it decodes it. A muted track keeps
+its publication, so the next wake word resumes audio without renegotiation.
+
+ROS Portal republishes `agent_audio_track` only from the dispatched agent. It
+unsubscribes from a track with that name from any other participant.
 
 ### Video Options
 

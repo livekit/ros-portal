@@ -60,7 +60,9 @@
 #include "ros_portal/service_forwarder.hpp"
 #include "ros_portal/token_loader.hpp"
 #include "ros_portal/topic_forwarder.hpp"
+#include "ros_portal/utils/agent_dispatch.hpp"
 #include "ros_portal/utils/config_mapping.hpp"
+#include "ros_portal/utils/generic_subscription.hpp"
 #include "ros_portal/utils/ros_utils.hpp"
 #include "ros_portal/utils/video_frame_metadata.hpp"
 #include "ros_portal/video_source_manager.hpp"
@@ -69,6 +71,18 @@
 namespace ros_portal {
 
 namespace {
+
+/// ROS type published by livekit_wakeword_ros.
+constexpr char kWakewordDetectionType[] = "livekit_wakeword_msgs/msg/Detection";
+
+/// Return whether a remote agent participant is in the room.
+bool roomHasAgent(const livekit::Room& room) {
+  const auto participants = room.remoteParticipants();
+  return std::any_of(participants.begin(), participants.end(), [](const auto& weak_participant) {
+    const auto participant = weak_participant.lock();
+    return participant && participant->kind() == livekit::ParticipantKind::Agent;
+  });
+}
 
 /// Diagnostic task name for node lifecycle and shared infrastructure.
 constexpr char kRosPortalStatusDiagnosticTaskName[] = "ros_portal_status";
@@ -141,6 +155,9 @@ bool RosPortal::initialize() {
   min_qos_depth_ = static_cast<size_t>(this->get_parameter("min_qos_depth").as_int());
   max_qos_depth_ = static_cast<size_t>(this->get_parameter("max_qos_depth").as_int());
   topics_ = config->topics;
+  const auto agent_topics = utils::agentTopicConfigs(config->agents);
+  topics_.insert(topics_.end(), agent_topics.begin(), agent_topics.end());
+  agent_session_ = config->agents.empty() ? nullptr : std::make_unique<AgentSession>(config->agents);
   enable_all_ros_topic_stats_ = config->enable_all_ros_topic_stats;
   const auto latched_options = utils::latchedTopicForwarderOptions(topics_, enable_all_ros_topic_stats_);
   {
@@ -178,6 +195,7 @@ bool RosPortal::initialize() {
   // ROS Portal owns retry cadence. Disable the Rust SDK's immediate inner join
   // retries so each 1 Hz manager tick represents one connection attempt.
   room_options.join_retries = 0U;
+  room_options.single_peer_connection = false;
   // Identify ROS Portal to the server as an SDK layered on top of the C++ SDK,
   // using the version of this build rather than a hardcoded string. Immutable
   // for the process, so the retry lambda below can capture it by value.
@@ -212,6 +230,28 @@ bool RosPortal::initialize() {
         listParticipants(*response);
       },
       services_qos, reentrant_callback_group_);
+
+  wakeword_subscriptions_.clear();
+  agent_token_loader_.reset();
+  if (agent_session_) {
+    agent_token_loader_.emplace(token_loader);
+    rclcpp::SubscriptionOptions wakeword_options;
+    wakeword_options.callback_group = reentrant_callback_group_;
+    auto node_parameters = this->get_node_parameters_interface();
+    auto node_topics = this->get_node_topics_interface();
+    const auto& agents = agent_session_->agents();
+    for (std::size_t index = 0; index < agents.size(); ++index) {
+      wakeword_subscriptions_.push_back(utils::createGenericSubscription(
+          node_parameters, node_topics, this->get_node_timers_interface(), agents[index].wakeword_topic,
+          kWakewordDetectionType, rclcpp::QoS(10),
+          [this, index](const std::shared_ptr<rclcpp::SerializedMessage>&, const rclcpp::MessageInfo&) {
+            onWakeword(index);
+          },
+          wakeword_options));
+      RCLCPP_INFO(this->get_logger(), "Dispatching agent '%s' through '%s' on wake words from '%s'",
+                  agents[index].name.c_str(), agents[index].dispatch_url.c_str(), agents[index].wakeword_topic.c_str());
+    }
+  }
 
   try {
     graph::GraphManager::Callbacks graph_callbacks{
@@ -273,6 +313,7 @@ void RosPortal::shutdown() {
   const std::lock_guard<std::mutex> shutdown_lock(shutdown_mutex_);
   shutting_down_.store(true, std::memory_order_relaxed);
   list_participants_service_.reset();
+  wakeword_subscriptions_.clear();
   if (diagnostics_updater_) {
     // Publish the lifecycle transition before the updater and component tasks
     // are dismantled; otherwise the brief shutting-down state is rarely visible.
@@ -433,6 +474,7 @@ bool RosPortal::prepareRoomSession() {
   try {
     auto attributes = local_participant->attributes();
     attributes[kRobotParticipantAttribute] = "true";
+    attributes[kLiveKitPortalRole] = kLiveKitPortalRoleValue;
     attributes[kRosPortalVersion] = ROS_PORTAL_VERSION;
     local_participant->setAttributes(attributes);
   } catch (const std::exception& error) {
@@ -719,6 +761,17 @@ void RosPortal::onTrackSubscribed(livekit::Room&, const livekit::TrackSubscribed
     return;
   }
 
+  if (audio && agent_session_) {
+    const auto track_topic = utils::normalizeTrackTopicName(event.track->name());
+    if (track_topic && !agent_session_->acceptsAudioTrack(*track_topic, event.participant->identity())) {
+      RCLCPP_INFO(this->get_logger(),
+                  "Ignoring agent audio track '%s' from '%s' because that participant is not the dispatched agent",
+                  event.track->name().c_str(), event.participant->identity().c_str());
+      unsubscribeUnusedTrack(event);
+      return;
+    }
+  }
+
   bool republished = false;
   {
     const std::lock_guard<std::mutex> lock(room_components_mutex_);
@@ -762,14 +815,82 @@ void RosPortal::onTrackUnsubscribed(livekit::Room&, const livekit::TrackUnsubscr
 }
 
 void RosPortal::onParticipantConnected(livekit::Room& room, const livekit::ParticipantConnectedEvent& event) {
+  if (agent_session_ && event.participant && event.participant->kind() == livekit::ParticipantKind::Agent) {
+    agent_session_->onAgentJoined(event.participant->identity());
+  }
   if (connection_manager_) {
     connection_manager_->onParticipantConnected(room, event);
   }
 }
 
 void RosPortal::onParticipantDisconnected(livekit::Room& room, const livekit::ParticipantDisconnectedEvent& event) {
+  if (agent_session_ && event.participant && event.participant->kind() == livekit::ParticipantKind::Agent) {
+    setAudioGate(agent_session_->onAgentLeft(event.participant->identity()), false);
+  }
   if (connection_manager_) {
     connection_manager_->onParticipantDisconnected(room, event);
+  }
+}
+
+void RosPortal::setAudioGate(const std::string& topic, bool open) {
+  if (topic.empty()) {
+    return;
+  }
+  const std::lock_guard<std::mutex> lock(room_components_mutex_);
+  if (topic_forwarder_) {
+    topic_forwarder_->setAudioGateOpen(topic, open);
+  }
+}
+
+void RosPortal::onWakeword(std::size_t agent) {
+  const auto& config = agent_session_->agents()[agent];
+  std::string room_name;
+  std::string robot_identity;
+  {
+    const std::lock_guard<std::mutex> lock(shutdown_mutex_);
+    if (shutting_down_.load(std::memory_order_relaxed) || !room_ || !roomOperationsEnabled()) {
+      RCLCPP_WARN(this->get_logger(), "Ignoring wake word for agent '%s' because the room is not connected",
+                  config.name.c_str());
+      return;
+    }
+    const auto decision = agent_session_->onWakeword(agent, roomHasAgent(*room_), std::chrono::steady_clock::now());
+    if (!decision.dispatch) {
+      RCLCPP_INFO(this->get_logger(), "Ignoring wake word for agent '%s' because agent '%s' is already running",
+                  config.name.c_str(),
+                  decision.running_agent.empty() ? "<not dispatched by ROS Portal>" : decision.running_agent.c_str());
+      return;
+    }
+    setAudioGate(decision.close_gate, false);
+    setAudioGate(config.ros_audio_topic.value_or(std::string{}), true);
+    room_name = room_->roomInfo().name;
+    // The agent reads the robot from this identity, in the room it is dispatched to.
+    if (const auto participant = room_->localParticipant().lock()) {
+      robot_identity = participant->identity();
+    }
+  }
+
+  RCLCPP_INFO(this->get_logger(), "Wake word detected; dispatching agent '%s' to room '%s'", config.name.c_str(),
+              room_name.c_str());
+  // A fresh token does not expire between wake words. The token fetch and the
+  // request timeout bound this wait, and the reentrant callback group keeps other callbacks running.
+  const auto credentials = agent_token_loader_ ? agent_token_loader_->load() : std::nullopt;
+  if (credentials) {
+    const auto result = utils::postAgentDispatch(config.dispatch_url, credentials->participant_token,
+                                                 utils::agentDispatchBody(room_name, robot_identity));
+    if (result.ok) {
+      RCLCPP_INFO(this->get_logger(), "Created dispatch '%s' for agent '%s'", result.dispatch_id.c_str(),
+                  config.name.c_str());
+      return;
+    }
+    RCLCPP_ERROR(this->get_logger(), "Failed to dispatch agent '%s' through '%s': HTTP %ld %s", config.name.c_str(),
+                 config.dispatch_url.c_str(), result.status, result.error.c_str());
+  } else {
+    RCLCPP_ERROR(this->get_logger(), "Failed to load a token for the dispatch of agent '%s'", config.name.c_str());
+  }
+  const auto gate = agent_session_->onDispatchFailed(agent);
+  const std::lock_guard<std::mutex> lock(shutdown_mutex_);
+  if (!shutting_down_.load(std::memory_order_relaxed)) {
+    setAudioGate(gate, false);
   }
 }
 
@@ -827,6 +948,9 @@ bool RosPortal::initializeTopicForwarder(const std::vector<ros_portal_config::To
     const auto best_effort_qos_topics = this->get_parameter("best_effort_qos_topics").as_string_array();
     auto forwarder_options = utils::topicForwarderOptions(topics, enable_all_ros_topic_stats_, min_qos_depth_,
                                                           max_qos_depth_, best_effort_qos_topics, this->get_logger());
+    if (agent_session_) {
+      forwarder_options.gated_audio_topics = utils::gatedAudioTopics(agent_session_->agents());
+    }
     forwarder_options.topic_snapshot = [manager = graph_manager_.get()]() { return manager->topics(); };
 
     TopicForwarder::LiveKitMethods forwarder_lk_methods;
@@ -928,6 +1052,7 @@ bool RosPortal::initializeTopicForwarder(const std::vector<ros_portal_config::To
               participant->unpublishTrack(publication->sid());
             }
           },
+          [track](bool muted) { muted ? track->mute() : track->unmute(); },
       };
       livekit::TrackPublishOptions publish_options;
       publish_options.source = livekit::TrackSource::SOURCE_MICROPHONE;

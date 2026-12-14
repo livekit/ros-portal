@@ -80,9 +80,19 @@ void TopicForwarder::createAudioSubscriber(const std::string& topic_name, std::s
     if (!livekit_methods_.publish_audio_track) {
       throw std::runtime_error("audio publish callback is unavailable");
     }
-    auto track = std::make_shared<OutboundAudioTrack>(topic_name, livekit_methods_.publish_audio_track,
-                                                      livekit_methods_.is_room_available, logger_,
-                                                      audio_publish_failures_, audio_capture_failures_, topic_type);
+    auto track = std::make_shared<OutboundAudioTrack>(
+        topic_name, livekit_methods_.publish_audio_track, livekit_methods_.is_room_available, logger_,
+        [this](OutboundAudioTrack::Failure failure) noexcept {
+          switch (failure) {
+            case OutboundAudioTrack::Failure::Publish:
+              ++audio_publish_failures_;
+              break;
+            case OutboundAudioTrack::Failure::Capture:
+              ++audio_capture_failures_;
+              break;
+          }
+        },
+        topic_type);
     rclcpp::SubscriptionOptions options;
     options.callback_group = audio_callback_group_;
     if (!utils::isRosTopicStatisticsTopic(topic_name) &&

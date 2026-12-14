@@ -37,15 +37,13 @@ constexpr std::size_t kMaxOpusInputBytes = 16'384U;
 
 OutboundAudioTrack::OutboundAudioTrack(std::string topic, TopicForwarder::PublishAudioTrack publish,
                                        IsRoomAvailableFn available, rclcpp::Logger logger,
-                                       std::atomic<std::uint64_t>& publish_failures,
-                                       std::atomic<std::uint64_t>& capture_failures, std::string_view ros_type)
+                                       std::function<void(Failure)> on_failure, std::string_view ros_type)
     : topic_(std::move(topic)),
       ros_type_(ros_type),
       publish_(std::move(publish)),
       available_(std::move(available)),
       logger_(std::move(logger)),
-      publish_failures_(publish_failures),
-      capture_failures_(capture_failures),
+      on_failure_(std::move(on_failure)),
       decoder_(nullptr, opus_decoder_destroy),
       thread_(&OutboundAudioTrack::run, this) {}
 
@@ -181,7 +179,7 @@ void OutboundAudioTrack::run() {
         RCLCPP_INFO(logger_, "Published ROS audio '%s' as a LiveKit track (%d Hz mono)", topic_.c_str(), rate);
       } else if (available_()) {
         // An unavailable room returns an empty sink without failing.
-        ++publish_failures_;
+        on_failure_(Failure::Publish);
       }
     }
     const auto now = SteadyClock::now();
@@ -191,7 +189,7 @@ void OutboundAudioTrack::run() {
       try {
         sink.capture_frame(frame);
       } catch (const std::exception& error) {
-        ++capture_failures_;
+        on_failure_(Failure::Capture);
         if (SteadyClock::now() >= next_capture_warning) {
           next_capture_warning = SteadyClock::now() + std::chrono::seconds(5);
           RCLCPP_WARN(logger_, "Failed to capture LiveKit audio for '%s': %s", topic_.c_str(), error.what());
@@ -204,7 +202,7 @@ void OutboundAudioTrack::run() {
     try {
       sink.unpublish();
     } catch (const std::exception& error) {
-      ++publish_failures_;
+      on_failure_(Failure::Publish);
       RCLCPP_WARN(logger_, "Failed to unpublish LiveKit audio track '%s': %s", topic_.c_str(), error.what());
     }
   }

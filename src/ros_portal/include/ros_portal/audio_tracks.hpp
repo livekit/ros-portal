@@ -19,6 +19,7 @@
 #include <condition_variable>
 #include <foxglove_msgs/msg/compressed_audio.hpp>
 #include <foxglove_msgs/msg/raw_audio.hpp>
+#include <functional>
 
 #include "ros_portal/topic_forwarder.hpp"
 #include "ros_portal/utils/audio_pcm.hpp"
@@ -34,10 +35,14 @@ namespace ros_portal {
 /// @brief One ROS PCM input and a paced, bounded LiveKit capture worker.
 class OutboundAudioTrack {
 public:
+  /// @brief Failure reported by the worker. Publish also covers unpublishing.
+  enum class Failure { Publish, Capture };
+
   /// @brief Construct a worker for a single ROS topic.
+  /// @param on_failure Required callback invoked on the worker thread. Must not throw.
   OutboundAudioTrack(std::string topic, TopicForwarder::PublishAudioTrack publish, IsRoomAvailableFn available,
-                     rclcpp::Logger logger, std::atomic<std::uint64_t>& publish_failures,
-                     std::atomic<std::uint64_t>& capture_failures, std::string_view ros_type = kRawAudioMsgType);
+                     rclcpp::Logger logger, std::function<void(Failure)> on_failure,
+                     std::string_view ros_type = kRawAudioMsgType);
   ~OutboundAudioTrack();
 
   /// @brief Validate and enqueue audio from the ROS subscription callback.
@@ -66,8 +71,7 @@ private:
   TopicForwarder::PublishAudioTrack publish_;
   IsRoomAvailableFn available_;
   rclcpp::Logger logger_;
-  std::atomic<std::uint64_t>& publish_failures_;
-  std::atomic<std::uint64_t>& capture_failures_;
+  std::function<void(Failure)> on_failure_;
   std::mutex mutex_;
   std::condition_variable changed_;
   utils::AudioPcmQueue queue_;

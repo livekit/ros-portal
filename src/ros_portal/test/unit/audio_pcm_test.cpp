@@ -125,11 +125,11 @@ TEST(AudioPcmQueueTest, OverflowKeepsThePendingPartialFrame) {
 }
 
 TEST(OutboundAudioTrackTest, RejectsUnsupportedCodecsAndMalformedOpus) {
-  std::atomic<std::uint64_t> publish_failures{0};
-  std::atomic<std::uint64_t> capture_failures{0};
+  std::size_t failures = 0;
   OutboundAudioTrack track(
       "/opus", [](const std::string&, int, int) { return TopicForwarder::AudioTrackSink{}; }, []() { return true; },
-      rclcpp::get_logger("outbound_audio_test"), publish_failures, capture_failures, kCompressedAudioMsgType);
+      rclcpp::get_logger("outbound_audio_test"), [&](OutboundAudioTrack::Failure) { ++failures; },
+      kCompressedAudioMsgType);
   foxglove_msgs::msg::CompressedAudio message;
   message.format = "mp4a.40.2";
   message.data = {3};
@@ -138,17 +138,17 @@ TEST(OutboundAudioTrackTest, RejectsUnsupportedCodecsAndMalformedOpus) {
   EXPECT_EQ(track.enqueue(message), AudioPcmQueue::PushResult::Invalid);
   message.data.clear();
   EXPECT_EQ(track.enqueue(message), AudioPcmQueue::PushResult::Invalid);
-  EXPECT_EQ(publish_failures.load(), 0U);
+  track.stop();
+  EXPECT_EQ(failures, 0U);
 }
 
 TEST(OutboundAudioTrackTest, CapturesCompleteFramesAndContinuesAfterTimeout) {
   using namespace std::chrono_literals;
-  std::atomic<std::uint64_t> publish_failures{0};
-  std::atomic<std::uint64_t> capture_failures{0};
   std::promise<std::vector<std::int16_t>> captured;
   auto result = captured.get_future();
   int captures = 0;
   int unpublished = 0;
+  std::vector<OutboundAudioTrack::Failure> failures;
   OutboundAudioTrack track(
       "/pcm",
       [&](const std::string& topic, int rate, int channels) {
@@ -165,7 +165,8 @@ TEST(OutboundAudioTrackTest, CapturesCompleteFramesAndContinuesAfterTimeout) {
             [&]() { ++unpublished; },
         };
       },
-      []() { return true; }, rclcpp::get_logger("outbound_audio_test"), publish_failures, capture_failures);
+      []() { return true; }, rclcpp::get_logger("outbound_audio_test"),
+      [&](OutboundAudioTrack::Failure failure) { failures.push_back(failure); });
   foxglove_msgs::msg::RawAudio chunk;
   chunk.sample_rate = 16000;
   chunk.number_of_channels = 1;
@@ -176,8 +177,7 @@ TEST(OutboundAudioTrackTest, CapturesCompleteFramesAndContinuesAfterTimeout) {
   EXPECT_EQ(result.get(), std::vector<std::int16_t>(160U, 12));
   track.stop();
   EXPECT_EQ(unpublished, 1);
-  EXPECT_EQ(publish_failures.load(), 0U);
-  EXPECT_EQ(capture_failures.load(), 1U);
+  EXPECT_EQ(failures, (std::vector{OutboundAudioTrack::Failure::Capture}));
 }
 
 /// Capture the first frame that the worker publishes, with its rate.
@@ -205,13 +205,11 @@ private:
 
 TEST(OutboundAudioTrackTest, RawAudioMixesChannelsToMono) {
   using namespace std::chrono_literals;
-  std::atomic<std::uint64_t> publish_failures{0};
-  std::atomic<std::uint64_t> capture_failures{0};
   CapturedAudio captured;
   auto frame = captured.frame();
   OutboundAudioTrack track(
-      "/audio", captured.publish(), []() { return true; }, rclcpp::get_logger("outbound_audio_test"), publish_failures,
-      capture_failures);
+      "/audio", captured.publish(), []() { return true; }, rclcpp::get_logger("outbound_audio_test"),
+      [](OutboundAudioTrack::Failure) { ADD_FAILURE() << "Unexpected audio track failure"; });
   foxglove_msgs::msg::RawAudio chunk;
   chunk.format = "pcm-s16";
   chunk.sample_rate = 16000U;

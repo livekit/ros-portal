@@ -30,6 +30,7 @@ ament_auto_find_build_dependencies(REQUIRED
   ament_index_cpp
   diagnostic_msgs
   diagnostic_updater
+  foxglove_msgs
   geometry_msgs
   rclcpp
   rclcpp_components
@@ -117,6 +118,7 @@ find_package(nlohmann_json CONFIG REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(TURBOJPEG REQUIRED IMPORTED_TARGET libturbojpeg)
+pkg_check_modules(OPUS REQUIRED IMPORTED_TARGET opus)
 find_package(ros2_medkit_cmake REQUIRED)
 include(ROS2MedkitCompat)
 medkit_find_yaml_cpp()
@@ -273,6 +275,7 @@ livekit_set_runtime_rpath(ros2_cli_lib)
 # ROS Portal library
 # ---------------------------------------------------------------------------
 ament_auto_add_library(ros_portal_lib SHARED
+  src/audio_tracks.cpp
   src/capture_source_factory.cpp
   src/connection/connection_diagnostics.cpp
   src/connection/connection_manager.cpp
@@ -286,6 +289,8 @@ ament_auto_add_library(ros_portal_lib SHARED
   src/service_forwarder.cpp
   src/token_loader.cpp
   src/topic_forwarder.cpp
+  src/topic_forwarder_audio.cpp
+  src/utils/audio_pcm.cpp
   src/utils/base64.cpp
   src/utils/config_mapping.cpp
   src/utils/image_conversion.cpp
@@ -310,10 +315,11 @@ target_link_libraries(ros_portal_lib
   nlohmann_json::nlohmann_json
   OpenSSL::Crypto
   PkgConfig::TURBOJPEG
+  PkgConfig::OPUS
   ${LIVEKIT_EXTRA_LINK_LIBS}
 )
 livekit_set_runtime_rpath(ros_portal_lib)
-medkit_target_dependencies(ros_portal_lib rclcpp_components)
+medkit_target_dependencies(ros_portal_lib foxglove_msgs rclcpp_components)
 rclcpp_components_register_nodes(ros_portal_lib "ros_portal::RosPortal")
 
 # ---------------------------------------------------------------------------

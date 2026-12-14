@@ -4,7 +4,8 @@
 services to other participants in a LiveKit room. It uses
 [LiveKit DataTracks](https://docs.livekit.io/transport/data/data-tracks/) for
 ROS message streaming and [LiveKit RPC](https://docs.livekit.io/transport/data/rpc/)
-for remote introspection and latched-topic delivery.
+for remote introspection and latched-topic delivery. It also bridges native
+LiveKit video and audio tracks to and from typed ROS topics.
 
 ## ROS Portal Node
 
@@ -21,13 +22,18 @@ ROS Portal is implemented as a single ROS2 node (`RosPortal`) that:
    aggregated from all active publishers.
 5. Uses a typed subscription for `sensor_msgs/msg/Image` topics so frames can be
    pushed into a LiveKit video track.
-6. Uses `rclcpp::GenericSubscription` for other topics and forwards raw
+6. Uses typed subscriptions for outbound `foxglove_msgs/msg/RawAudio` and
+   `foxglove_msgs/msg/CompressedAudio` topics. The subscription callback
+   converts the audio to PCM, or uncompressed samples, with one channel. A worker thread sends 10 ms frames to LiveKit.
+7. Uses `rclcpp::GenericSubscription` for other topics and forwards raw
    CDR-serialized bytes over a
    [LiveKit DataTrack](https://docs.livekit.io/transport/data/data-tracks/) with
    a self-contained ROS message schema.
-7. Subscribes to allowed remote LiveKit data tracks, validates their schemas
+8. Subscribes to allowed remote LiveKit data tracks, validates their schemas
    against the local ROS installation, and republishes accepted CDR payloads
    into ROS using the track name as the local topic name.
+9. Reads decoded frames from admitted remote video and audio tracks and
+   republishes them through typed ROS publishers.
 
 `RosPortal` is registered directly as the `ros_portal::RosPortal` component.
 Its constructor prepares local resources; the one-second connection timer
@@ -64,7 +70,8 @@ timeout is derived from the grace period and is not configurable.
 | ROS2 message type | LiveKit track type | Wire format | Behavior |
 | --- | --- | --- | --- |
 | `sensor_msgs/msg/Image` | Video track | RGBA pixels | A `livekit::VideoSource` and `livekit::LocalVideoTrack` are created lazily on the first received frame. Each callback converts the image to RGBA and pushes the frame through `VideoSource::captureFrame()`. Supported encodings are `rgba8`, `rgb8`, `bgr8`, `bgra8`, and `mono8`. |
-| Any other type | [DataTrack](https://docs.livekit.io/transport/data/data-tracks/) | ROS 2 CDR | A generic subscription is created using the type string discovered from the ROS graph. Incoming serialized message buffers are pushed verbatim onto a `livekit::LocalDataTrack`. |
+| `foxglove_msgs/msg/RawAudio` or `foxglove_msgs/msg/CompressedAudio` | Audio track | Signed 16-bit PCM with one channel at the SDK boundary | ROS Portal publishes a `livekit::LocalAudioTrack` when the first 10 ms of audio is ready. On the receiving side, a `livekit::AudioStream` reader passes samples to the ROS publisher. See [Audio tracks](../configuration.md#audio-tracks). |
+| Other types | [DataTrack](https://docs.livekit.io/transport/data/data-tracks/) | ROS 2 CDR | A generic subscription is created using the type string discovered from the ROS graph. Incoming serialized message buffers are pushed verbatim onto a `livekit::LocalDataTrack`. |
 
 The data-track payload is the unmodified CDR byte stream produced by the
 publisher. ROS Portal registers the matching recursive ROS message definition
@@ -81,7 +88,7 @@ flow.
 ```text
 ROS topic publisher
   -> RosPortal subscription
-  -> LiveKit local video/data track
+  -> LiveKit local video, audio, or data track
   -> LiveKit room
   -> remote ROS Portal node
   -> ROS publisher
@@ -89,7 +96,7 @@ ROS topic publisher
 
 ## LiveKit-To-ROS Topic Names
 
-Inbound data tracks are published on ROS using the LiveKit track name directly:
+Inbound tracks use the LiveKit track name as the ROS topic name:
 
 ```text
 LiveKit data track: /odom/global

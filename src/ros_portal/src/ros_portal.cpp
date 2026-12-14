@@ -16,11 +16,13 @@
 
 #include "ros_portal/ros_portal.hpp"
 
+#include <livekit/audio_source.h>
 #include <livekit/capture/capture_source.h>
 #include <livekit/data_track_options.h>
 #include <livekit/data_track_schema.h>
 #include <livekit/data_track_stream.h>
 #include <livekit/livekit.h>
+#include <livekit/local_audio_track.h>
 #include <livekit/local_data_track.h>
 #include <livekit/local_participant.h>
 #include <livekit/local_video_track.h>
@@ -151,7 +153,7 @@ bool RosPortal::initialize() {
   }
   video_sources_ = config->video_sources;
 
-  RCLCPP_INFO(this->get_logger(), "%zu configured topic regex, QoS depth range: [%zu, %zu], ros_threads: %d",
+  RCLCPP_INFO(this->get_logger(), "%zu configured topic routes, QoS depth range: [%zu, %zu], ros_threads: %d",
               config->topics.size(), min_qos_depth_, max_qos_depth_, ros_threads_);
 
   const TokenLoader token_loader;
@@ -694,14 +696,14 @@ void RosPortal::onTrackSubscribed(livekit::Room&, const livekit::TrackSubscribed
   }
   // The room auto-subscribes to every media track, and the SDK decodes each
   // subscribed track even when nothing reads it. Unsubscribe from what ROS
-  // Portal does not republish: all audio, and unconfigured video. This runs on
-  // the room event thread, so it also covers tracks present at join time.
-  if (event.track->kind() != livekit::TrackKind::KIND_VIDEO) {
+  // Portal does not republish. This covers tracks present at join time.
+  const bool audio = event.track->kind() == livekit::TrackKind::KIND_AUDIO;
+  if (!audio && event.track->kind() != livekit::TrackKind::KIND_VIDEO) {
     unsubscribeUnusedTrack(event);
     return;
   }
   if (!event.participant) {
-    RCLCPP_ERROR(this->get_logger(), "Ignoring video track '%s' subscribed without a participant",
+    RCLCPP_ERROR(this->get_logger(), "Ignoring media track '%s' subscribed without a participant",
                  event.track->name().c_str());
     return;
   }
@@ -709,7 +711,7 @@ void RosPortal::onTrackSubscribed(livekit::Room&, const livekit::TrackSubscribed
   // Same barrier as onDataTrackPublished(): connect can deliver tracks before
   // the connection manager enables room operations.
   if (!connection_manager_ || !connection_manager_->waitForOperations()) {
-    RCLCPP_DEBUG(this->get_logger(), "Dropping LiveKit video track '%s' because the room session became unavailable",
+    RCLCPP_DEBUG(this->get_logger(), "Dropping LiveKit media track '%s' because the room session became unavailable",
                  event.track->name().c_str());
     return;
   }
@@ -722,7 +724,9 @@ void RosPortal::onTrackSubscribed(livekit::Room&, const livekit::TrackSubscribed
     const std::lock_guard<std::mutex> lock(room_components_mutex_);
     if (topic_forwarder_) {
       republished =
-          topic_forwarder_->onVideoTrackSubscribed(event.track, event.participant->identity(), event.publication);
+          audio
+              ? topic_forwarder_->onAudioTrackSubscribed(event.track, event.participant->identity(), event.publication)
+              : topic_forwarder_->onVideoTrackSubscribed(event.track, event.participant->identity(), event.publication);
     }
   }
   if (!republished) {
@@ -744,12 +748,16 @@ void RosPortal::unsubscribeUnusedTrack(const livekit::TrackSubscribedEvent& even
 }
 
 void RosPortal::onTrackUnsubscribed(livekit::Room&, const livekit::TrackUnsubscribedEvent& event) {
-  if (!event.track || event.track->kind() != livekit::TrackKind::KIND_VIDEO) {
+  if (!event.track) {
     return;
   }
   const std::lock_guard<std::mutex> lock(room_components_mutex_);
   if (topic_forwarder_) {
-    topic_forwarder_->onVideoTrackUnsubscribed(event.track->sid());
+    if (event.track->kind() == livekit::TrackKind::KIND_AUDIO) {
+      topic_forwarder_->onAudioTrackUnsubscribed(event.track->sid());
+    } else if (event.track->kind() == livekit::TrackKind::KIND_VIDEO) {
+      topic_forwarder_->onVideoTrackUnsubscribed(event.track->sid());
+    }
   }
 }
 
@@ -787,6 +795,10 @@ void RosPortal::onRoomEos(livekit::Room&, const livekit::RoomEosEvent&) {
 void RosPortal::onReconnecting(livekit::Room& room, const livekit::ReconnectingEvent& event) {
   if (connection_manager_) {
     connection_manager_->onReconnecting(room, event);
+  }
+  const std::lock_guard<std::mutex> lock(room_components_mutex_);
+  if (topic_forwarder_) {
+    topic_forwarder_->discardOutboundAudio();
   }
 }
 
@@ -896,6 +908,31 @@ bool RosPortal::initializeTopicForwarder(const std::vector<ros_portal_config::To
         return std::nullopt;
       }
       return participant->getSchema(schema_id, participant_identity);
+    };
+
+    forwarder_lk_methods.publish_audio_track = [this](const std::string& topic_name, int rate,
+                                                      int channels) -> TopicForwarder::AudioTrackSink {
+      const auto participant = roomOperationsEnabled() && room_ ? room_->localParticipant().lock() : nullptr;
+      if (!participant) {
+        return {};
+      }
+      auto source = std::make_shared<livekit::AudioSource>(rate, channels);
+      auto track = livekit::LocalAudioTrack::createLocalAudioTrack(topic_name, source);
+      if (!track) {
+        throw std::runtime_error("createLocalAudioTrack returned a null track");
+      }
+      TopicForwarder::AudioTrackSink sink{
+          [source](const livekit::AudioFrame& frame) { source->captureFrame(frame); },
+          [participant, track] {
+            if (const auto publication = track->publication()) {
+              participant->unpublishTrack(publication->sid());
+            }
+          },
+      };
+      livekit::TrackPublishOptions publish_options;
+      publish_options.source = livekit::TrackSource::SOURCE_MICROPHONE;
+      participant->publishTrack(track, publish_options);
+      return sink;
     };
 
     forwarder_lk_methods.publish_video_track =

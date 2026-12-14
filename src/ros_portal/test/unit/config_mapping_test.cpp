@@ -123,7 +123,7 @@ TEST(ConfigMappingTest, IncomingVideoTopicsUseExactInboundNames) {
   topics.push_back(latched);
 
   const auto options = topicForwarderOptions(topics, false, 1, 10, {}, testLogger());
-  const auto& video_topics = options.incoming_video_topics;
+  const auto& video_topics = options.incoming_media_topics;
 
   // Inbound and bidirectional entries, normalized but never expanded as regex.
   EXPECT_EQ(video_topics.size(), 4U);

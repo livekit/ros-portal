@@ -21,7 +21,7 @@
 
 #include "ros_portal/audio_tracks.hpp"
 
-namespace ros_portal {
+namespace ros_portal::utils {
 namespace {
 
 TEST(FoxglovePcmTest, UsesLittleEndianSignedSamples) {
@@ -227,4 +227,4 @@ TEST(OutboundAudioTrackTest, RawAudioMixesChannelsToMono) {
 }
 
 } // namespace
-} // namespace ros_portal
+} // namespace ros_portal::utils

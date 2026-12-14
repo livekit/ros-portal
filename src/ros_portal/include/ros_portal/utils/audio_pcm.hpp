@@ -22,7 +22,7 @@
 #include <string_view>
 #include <vector>
 
-namespace ros_portal {
+namespace ros_portal::utils {
 
 constexpr int kOutboundAudioChannels = 1;
 /// @brief Largest input channel count.
@@ -77,4 +77,4 @@ private:
   std::size_t frame_size_{0};
 };
 
-} // namespace ros_portal
+} // namespace ros_portal::utils

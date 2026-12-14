@@ -66,7 +66,7 @@ InboundAudioTrack::Publish makeInboundAudioPublish(const TopicForwarder::NodeInt
       message->timestamp = clock->now();
       message->sample_rate = static_cast<std::uint32_t>(frame.sampleRate());
       message->number_of_channels = static_cast<std::uint32_t>(frame.numChannels());
-      writePcm16(frame.data(), message->data);
+      utils::writePcm16(frame.data(), message->data);
       publisher->publish(*message);
     };
   }
@@ -98,14 +98,14 @@ void TopicForwarder::createAudioSubscriber(const std::string& topic_name, std::s
         return;
       }
       switch (current->enqueue(message)) {
-        case AudioPcmQueue::PushResult::Invalid:
+        case utils::AudioPcmQueue::PushResult::Invalid:
           ++audio_rejected_;
           RCLCPP_ERROR_THROTTLE(logger_, *clock_, 5000, "Rejected audio on '%s': %s", topic_name.c_str(), reason);
           break;
-        case AudioPcmQueue::PushResult::Overflow:
+        case utils::AudioPcmQueue::PushResult::Overflow:
           ++audio_dropped_;
           break;
-        case AudioPcmQueue::PushResult::Accepted:
+        case utils::AudioPcmQueue::PushResult::Accepted:
           break;
       }
     };

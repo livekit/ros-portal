@@ -51,52 +51,52 @@ OutboundAudioTrack::OutboundAudioTrack(std::string topic, TopicForwarder::Publis
 
 OutboundAudioTrack::~OutboundAudioTrack() { stop(); }
 
-AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const foxglove_msgs::msg::RawAudio& message) {
+utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const foxglove_msgs::msg::RawAudio& message) {
   const std::lock_guard<std::mutex> lock(mutex_);
   if (stopped_ || !available_()) {
-    return AudioPcmQueue::PushResult::Accepted;
+    return utils::AudioPcmQueue::PushResult::Accepted;
   }
-  if (message.format != "pcm-s16" || message.sample_rate > static_cast<std::uint32_t>(kMaxAudioRate) ||
-      message.number_of_channels > static_cast<std::uint32_t>(kMaxAudioChannels) ||
-      !readPcmMono("S16LE", static_cast<int>(message.number_of_channels), message.data, pcm_)) {
+  if (message.format != "pcm-s16" || message.sample_rate > static_cast<std::uint32_t>(utils::kMaxAudioRate) ||
+      message.number_of_channels > static_cast<std::uint32_t>(utils::kMaxAudioChannels) ||
+      !utils::readPcmMono("S16LE", static_cast<int>(message.number_of_channels), message.data, pcm_)) {
     resetInput();
-    return AudioPcmQueue::PushResult::Invalid;
+    return utils::AudioPcmQueue::PushResult::Invalid;
   }
   return enqueuePcm(static_cast<int>(message.sample_rate));
 }
 
-AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const foxglove_msgs::msg::CompressedAudio& message) {
+utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const foxglove_msgs::msg::CompressedAudio& message) {
   const std::lock_guard<std::mutex> lock(mutex_);
   if (stopped_ || !available_()) {
-    return AudioPcmQueue::PushResult::Accepted;
+    return utils::AudioPcmQueue::PushResult::Accepted;
   }
-  if (SteadyClock::now() - last_chunk_ > kAudioQueueDuration) {
+  if (SteadyClock::now() - last_chunk_ > utils::kAudioQueueDuration) {
     resetInput();
   }
   if (message.format != "opus" || message.data.empty() || message.data.size() > kMaxOpusInputBytes) {
     resetInput();
-    return AudioPcmQueue::PushResult::Invalid;
+    return utils::AudioPcmQueue::PushResult::Invalid;
   }
   const auto bytes = static_cast<opus_int32>(message.data.size());
   const int samples = opus_packet_get_nb_samples(message.data.data(), bytes, kOpusRate);
   if (samples <= 0 || samples > kOpusRate / 10) {
     resetInput();
-    return AudioPcmQueue::PushResult::Invalid;
+    return utils::AudioPcmQueue::PushResult::Invalid;
   }
   if (!decoder_) {
-    decoder_.reset(opus_decoder_create(kOpusRate, kOutboundAudioChannels, nullptr));
+    decoder_.reset(opus_decoder_create(kOpusRate, utils::kOutboundAudioChannels, nullptr));
   }
   pcm_.resize(static_cast<std::size_t>(samples));
   if (!decoder_ || opus_decode(decoder_.get(), message.data.data(), bytes, pcm_.data(), samples, 0) != samples) {
     resetInput();
-    return AudioPcmQueue::PushResult::Invalid;
+    return utils::AudioPcmQueue::PushResult::Invalid;
   }
   return enqueuePcm(kOpusRate);
 }
 
-AudioPcmQueue::PushResult OutboundAudioTrack::enqueuePcm(int rate) {
+utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueuePcm(int rate) {
   const auto now = SteadyClock::now();
-  if (now - last_chunk_ > kAudioQueueDuration) {
+  if (now - last_chunk_ > utils::kAudioQueueDuration) {
     queue_.clear();
   }
   // The LiveKit AudioSource keeps its first rate, so a new rate cannot be forwarded.
@@ -105,8 +105,8 @@ AudioPcmQueue::PushResult OutboundAudioTrack::enqueuePcm(int rate) {
     RCLCPP_ERROR(logger_, "Audio on '%s' changed sample rate from %d Hz to %d Hz; restart the node to forward it",
                  topic_.c_str(), queue_.rate(), rate);
   }
-  const auto result = queue_.push(rate, kOutboundAudioChannels, pcm_);
-  if (result == AudioPcmQueue::PushResult::Invalid) {
+  const auto result = queue_.push(rate, utils::kOutboundAudioChannels, pcm_);
+  if (result == utils::AudioPcmQueue::PushResult::Invalid) {
     resetInput();
     return result;
   }
@@ -155,7 +155,7 @@ void OutboundAudioTrack::run() {
       if (stopped_) {
         break;
       }
-      if (!available_() || SteadyClock::now() - last_chunk_ > kAudioQueueDuration) {
+      if (!available_() || SteadyClock::now() - last_chunk_ > utils::kAudioQueueDuration) {
         queue_.clear();
       }
       if (!queue_.ready()) {
@@ -163,7 +163,7 @@ void OutboundAudioTrack::run() {
       }
       rate = queue_.rate();
       if (frame.sampleRate() != rate) {
-        frame = livekit::AudioFrame::create(rate, kOutboundAudioChannels, rate / 100);
+        frame = livekit::AudioFrame::create(rate, utils::kOutboundAudioChannels, rate / 100);
       }
       queue_.pop(frame.data());
     }
@@ -172,7 +172,7 @@ void OutboundAudioTrack::run() {
     if (!sink.capture_frame && SteadyClock::now() >= next_publish) {
       next_publish = SteadyClock::now() + kAudioPublishRetry;
       try {
-        sink = publish_(topic_, rate, kOutboundAudioChannels);
+        sink = publish_(topic_, rate, utils::kOutboundAudioChannels);
       } catch (const std::exception& error) {
         RCLCPP_WARN(logger_, "Failed to publish LiveKit audio track '%s': %s", topic_.c_str(), error.what());
       }
@@ -185,9 +185,9 @@ void OutboundAudioTrack::run() {
       }
     }
     const auto now = SteadyClock::now();
-    next_capture = (now >= next_capture + kAudioFramePeriod ? now : next_capture) + kAudioFramePeriod;
+    next_capture = (now >= next_capture + utils::kAudioFramePeriod ? now : next_capture) + utils::kAudioFramePeriod;
     // Drop a frame that went stale while publish_ blocked.
-    if (sink.capture_frame && available_() && now - popped < kAudioQueueDuration) {
+    if (sink.capture_frame && available_() && now - popped < utils::kAudioQueueDuration) {
       try {
         sink.capture_frame(frame);
       } catch (const std::exception& error) {

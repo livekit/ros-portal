@@ -21,7 +21,7 @@
 #include <cstring>
 #include <iterator>
 
-namespace ros_portal {
+namespace ros_portal::utils {
 
 bool isSupportedAudioRate(int rate) { return rate >= kMinAudioRate && rate <= kMaxAudioRate && rate % 100 == 0; }
 
@@ -139,4 +139,4 @@ bool AudioPcmQueue::ready() const { return frame_size_ != 0 && samples_.size() >
 
 int AudioPcmQueue::rate() const { return rate_; }
 
-} // namespace ros_portal
+} // namespace ros_portal::utils

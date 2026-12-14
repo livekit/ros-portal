@@ -41,9 +41,9 @@ public:
   ~OutboundAudioTrack();
 
   /// @brief Validate and enqueue audio from the ROS subscription callback.
-  AudioPcmQueue::PushResult enqueue(const foxglove_msgs::msg::RawAudio& message);
+  utils::AudioPcmQueue::PushResult enqueue(const foxglove_msgs::msg::RawAudio& message);
   /// @brief Decode a complete Opus packet and enqueue its mono PCM.
-  AudioPcmQueue::PushResult enqueue(const foxglove_msgs::msg::CompressedAudio& message);
+  utils::AudioPcmQueue::PushResult enqueue(const foxglove_msgs::msg::CompressedAudio& message);
   /// @brief Return the ROS message type of the worker's subscription.
   std::string_view rosType() const { return ros_type_; }
   /// @brief Drop queued PCM on a connection or source discontinuity.
@@ -55,7 +55,7 @@ public:
 
 private:
   /// @brief Queue converted PCM with the worker mutex held.
-  AudioPcmQueue::PushResult enqueuePcm(int rate);
+  utils::AudioPcmQueue::PushResult enqueuePcm(int rate);
   /// @brief Clear queued samples and decoder state with the worker mutex held.
   void resetInput();
   /// @brief Pace complete frames and keep SDK calls on this worker.
@@ -70,7 +70,7 @@ private:
   std::atomic<std::uint64_t>& capture_failures_;
   std::mutex mutex_;
   std::condition_variable changed_;
-  AudioPcmQueue queue_;
+  utils::AudioPcmQueue queue_;
   std::vector<std::int16_t> pcm_;
   std::unique_ptr<OpusDecoder, void (*)(OpusDecoder*)> decoder_;
   std::chrono::steady_clock::time_point last_chunk_{};

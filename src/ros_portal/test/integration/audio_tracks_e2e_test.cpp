@@ -94,7 +94,7 @@ bool hasTone(const std::vector<std::int16_t>& pcm) {
 bool isDecodedTone(const RawAudio& frame) {
   std::vector<std::int16_t> pcm;
   return frame.sample_rate == 48000 && frame.number_of_channels == 1 && frame.format == "pcm-s16" &&
-         frame.timestamp.sec > 0 && frame.data.size() == 960U && readPcm16(frame.data, pcm) && hasTone(pcm);
+         frame.timestamp.sec > 0 && frame.data.size() == 960U && utils::readPcm16(frame.data, pcm) && hasTone(pcm);
 }
 
 TEST_F(RosPortalTestE2E, BridgesBidirectionalAudioWithoutReplayingRemoteSamples) {
@@ -116,7 +116,7 @@ TEST_F(RosPortalTestE2E, BridgesBidirectionalAudioWithoutReplayingRemoteSamples)
   frame.sample_rate = 48000;
   frame.number_of_channels = 1;
   frame.format = "pcm-s16";
-  writePcm16(tone(static_cast<int>(frame.sample_rate)), frame.data);
+  utils::writePcm16(tone(static_cast<int>(frame.sample_rate)), frame.data);
 
   const ToneSource source([&]() { publisher->publish(frame); });
   ASSERT_TRUE(waitFor([&]() { return valid_frames.load() >= 20; }, kMessageTimeout))

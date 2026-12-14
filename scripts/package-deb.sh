@@ -29,6 +29,7 @@ readonly packaged_packages=(
   ros_portal_msgs
   ros2_medkit_cmake
   ros2_medkit_serialization
+  livekit_wakeword_msgs
 )
 
 if [[ "$(tr -d '[:space:]' <"${source_install_base}/.colcon_install_layout" 2>/dev/null)" != "isolated" ]]; then
@@ -124,7 +125,7 @@ done
 mapfile -t rosdep_keys < <(
   sed -nE 's:.*<(depend|exec_depend)>([^<]+)</(depend|exec_depend)>.*:\2:p' \
     "${package_xmls[@]}" |
-    grep -vxE 'ros_portal|ros_portal_config|ros_portal_msgs|ros2_medkit_cmake|ros2_medkit_serialization' |
+    grep -vxE 'ros_portal|ros_portal_config|ros_portal_msgs|ros2_medkit_cmake|ros2_medkit_serialization|livekit_wakeword_msgs' |
     LC_ALL=C sort -u
 )
 mapfile -t rosdep_packages < <(

@@ -34,6 +34,8 @@
   <depend>libcurl-dev</depend>
   <depend>libopus-dev</depend>
   <depend>libturbojpeg</depend>
+  <!-- From external.repos. Agent wake word topics use its Detection type. -->
+  <depend>livekit_wakeword_msgs</depend>
   <depend>nlohmann-json-dev</depend>
   <depend>rclcpp</depend>
   <depend>rclcpp_components</depend>

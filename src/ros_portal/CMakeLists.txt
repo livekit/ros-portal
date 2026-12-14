@@ -33,6 +33,7 @@ ament_auto_find_build_dependencies(REQUIRED
   diagnostic_updater
   foxglove_msgs
   geometry_msgs
+  livekit_wakeword_msgs
   rclcpp
   rclcpp_components
   ros2_medkit_serialization

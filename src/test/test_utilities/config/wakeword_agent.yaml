@@ -24,7 +24,7 @@ ros_portal:
   agents:
     - name: "hey-ros"
       # Dispatch route of the agent.
-      dispatch_url: "https://<project>.livekit.cloud/agents/hey-ros/dev/dispatch"
+      dispatch_url: "https://robo-sims-oc9eugpb.livekit.cloud/agents/hey-ros/dev/dispatch"
       # livekit_wakeword_msgs/msg/Detection topic that dispatches this agent.
       wakeword_topic: "/wakeword/detected"
       # Sent to the room only while this agent is dispatched or in the room.

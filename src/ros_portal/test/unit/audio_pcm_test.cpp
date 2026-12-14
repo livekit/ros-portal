@@ -15,8 +15,10 @@
  */
 
 #include <gtest/gtest.h>
+#include <opus/opus.h>
 
 #include <algorithm>
+#include <cmath>
 #include <future>
 #include <stdexcept>
 
@@ -100,15 +102,34 @@ TEST(AudioPcmQueueTest, AcceptsRatesInWholeTenMillisecondFrames) {
   }
 }
 
-TEST(AudioPcmQueueTest, OverflowRetainsTheMostRecentAudio) {
+TEST(AudioPcmQueueTest, MaximumChunksTolerateEarlyArrival) {
   AudioPcmQueue queue;
-  EXPECT_EQ(queue.push(16000, 1, std::vector<std::int16_t>(1600U, 1)), AudioPcmQueue::PushResult::Accepted);
-  EXPECT_EQ(queue.push(16000, 1, std::vector<std::int16_t>(1600U, 2)), AudioPcmQueue::PushResult::Overflow);
+  ASSERT_EQ(queue.push(16000, 1, std::vector<std::int16_t>(1600U, 1)), AudioPcmQueue::PushResult::Accepted);
   std::vector<std::int16_t> frame;
-  for (int i = 0; i < 10; ++i) {
+  // The next 100 ms chunk arrives after only 80 ms has been consumed.
+  for (int i = 0; i < 8; ++i) {
+    queue.pop(frame);
+  }
+  EXPECT_EQ(queue.push(16000, 1, std::vector<std::int16_t>(1600U, 2)), AudioPcmQueue::PushResult::Accepted);
+  for (int i = 0; i < 12; ++i) {
     ASSERT_TRUE(queue.ready());
     queue.pop(frame);
-    EXPECT_EQ(frame, std::vector<std::int16_t>(160U, 2));
+    EXPECT_EQ(frame, std::vector<std::int16_t>(160U, i < 2 ? 1 : 2));
+  }
+  EXPECT_FALSE(queue.ready());
+}
+
+TEST(AudioPcmQueueTest, OverflowRetainsTheMostRecentAudio) {
+  AudioPcmQueue queue;
+  for (int i = 0; i < 2; ++i) {
+    EXPECT_EQ(queue.push(16000, 1, std::vector<std::int16_t>(1600U, 1)), AudioPcmQueue::PushResult::Accepted);
+  }
+  EXPECT_EQ(queue.push(16000, 1, std::vector<std::int16_t>(1600U, 2)), AudioPcmQueue::PushResult::Overflow);
+  std::vector<std::int16_t> frame;
+  for (int i = 0; i < 20; ++i) {
+    ASSERT_TRUE(queue.ready());
+    queue.pop(frame);
+    EXPECT_EQ(frame, std::vector<std::int16_t>(160U, i < 10 ? 1 : 2));
   }
   EXPECT_FALSE(queue.ready());
 }
@@ -116,9 +137,10 @@ TEST(AudioPcmQueueTest, OverflowRetainsTheMostRecentAudio) {
 TEST(AudioPcmQueueTest, OverflowKeepsThePendingPartialFrame) {
   AudioPcmQueue queue;
   EXPECT_EQ(queue.push(16000, 1, std::vector<std::int16_t>(1550U, 1)), AudioPcmQueue::PushResult::Accepted);
+  EXPECT_EQ(queue.push(16000, 1, std::vector<std::int16_t>(1600U, 1)), AudioPcmQueue::PushResult::Accepted);
   EXPECT_EQ(queue.push(16000, 1, std::vector<std::int16_t>(100U, 2)), AudioPcmQueue::PushResult::Overflow);
   std::vector<std::int16_t> frame;
-  for (int i = 0; i < 9; ++i) {
+  for (int i = 0; i < 19; ++i) {
     ASSERT_TRUE(queue.ready());
     queue.pop(frame);
   }
@@ -130,31 +152,25 @@ TEST(AudioPcmQueueTest, OverflowKeepsThePendingPartialFrame) {
 
 TEST(AudioPcmQueueTest, ReservationAndPopCanWrapAfterOverflow) {
   AudioPcmQueue queue;
-  ASSERT_EQ(queue.push(8000, 1, std::vector<std::int16_t>(750U, 1)), AudioPcmQueue::PushResult::Accepted);
-  std::vector<std::int16_t> frame;
-  for (int i = 0; i < 9; ++i) {
-    ASSERT_TRUE(queue.ready());
-    queue.pop(frame);
+  for (int i = 0; i < 2; ++i) {
+    ASSERT_EQ(queue.push(8000, 1, std::vector<std::int16_t>(750U, 1)), AudioPcmQueue::PushResult::Accepted);
   }
-  ASSERT_FALSE(queue.ready());
-
   const auto result = queue.pushDecoded(8000, 800U, [](auto first, auto second) {
-    EXPECT_EQ(first.size, 50U);
-    EXPECT_EQ(second.size, 750U);
+    EXPECT_EQ(first.size, 100U);
+    EXPECT_EQ(second.size, 700U);
     std::fill_n(first.data, first.size, 2);
     std::fill_n(second.data, second.size, 3);
     return true;
   });
   EXPECT_EQ(result, AudioPcmQueue::PushResult::Overflow);
-  ASSERT_TRUE(queue.ready());
-  queue.pop(frame);
-  std::vector<std::int16_t> expected(50U, 2);
-  expected.resize(80U, 3);
-  EXPECT_EQ(frame, expected);
-  for (int i = 0; i < 9; ++i) {
+  std::vector<std::int16_t> expected(780U, 1);
+  expected.insert(expected.end(), 100U, 2);
+  expected.insert(expected.end(), 700U, 3);
+  std::vector<std::int16_t> frame;
+  for (std::size_t offset = 0; offset + 80U <= expected.size(); offset += 80U) {
     ASSERT_TRUE(queue.ready());
     queue.pop(frame);
-    EXPECT_EQ(frame, std::vector<std::int16_t>(80U, 3));
+    EXPECT_TRUE(std::equal(frame.begin(), frame.end(), expected.begin() + static_cast<std::ptrdiff_t>(offset)));
   }
   EXPECT_FALSE(queue.ready());
 }
@@ -238,6 +254,86 @@ TEST(OutboundAudioTrackTest, CapturesCompleteFramesAndContinuesAfterTimeout) {
   EXPECT_EQ(failures, (std::vector{OutboundAudioTrack::Failure::Capture}));
 }
 
+class OpusInputGapTest : public ::testing::TestWithParam<int> {};
+
+TEST_P(OpusInputGapTest, MaximumPacketsPreserveStateUntilInputIsStale) {
+  using namespace std::chrono_literals;
+  constexpr int rate = 48000;
+  constexpr int samples = 4800;
+  std::unique_ptr<OpusEncoder, decltype(&opus_encoder_destroy)> encoder(
+      opus_encoder_create(rate, 1, OPUS_APPLICATION_RESTRICTED_LOWDELAY, nullptr), opus_encoder_destroy);
+  std::unique_ptr<OpusDecoder, decltype(&opus_decoder_destroy)> decoder(opus_decoder_create(rate, 1, nullptr),
+                                                                        opus_decoder_destroy);
+  std::unique_ptr<OpusRepacketizer, decltype(&opus_repacketizer_destroy)> repacketizer(opus_repacketizer_create(),
+                                                                                       opus_repacketizer_destroy);
+  ASSERT_TRUE(encoder);
+  ASSERT_TRUE(decoder);
+  ASSERT_TRUE(repacketizer);
+  ASSERT_EQ(opus_encoder_ctl(encoder.get(), OPUS_SET_VBR(0)), OPUS_OK);
+  std::array<foxglove_msgs::msg::CompressedAudio, 2> packets;
+  std::vector<std::int16_t> expected;
+  for (auto& packet : packets) {
+    opus_repacketizer_init(repacketizer.get());
+    // The repacketizer borrows each encoded frame until opus_repacketizer_out.
+    std::array<std::array<unsigned char, 1275>, 5> encoded{};
+    for (std::size_t i = 0; i < encoded.size(); ++i) {
+      std::array<opus_int16, 960> pcm{};
+      for (std::size_t j = 0; j < pcm.size(); ++j) {
+        pcm[j] = static_cast<opus_int16>(12000.0 * std::sin(static_cast<double>(j) * 0.04));
+      }
+      const int bytes = opus_encode(encoder.get(), pcm.data(), 960, encoded[i].data(), 1275);
+      ASSERT_GT(bytes, 0);
+      ASSERT_EQ(opus_repacketizer_cat(repacketizer.get(), encoded[i].data(), bytes), OPUS_OK);
+    }
+    packet.format = "opus";
+    packet.data.resize(16384U);
+    const int bytes = opus_repacketizer_out(repacketizer.get(), packet.data.data(), 16384);
+    ASSERT_GT(bytes, 0);
+    packet.data.resize(static_cast<std::size_t>(bytes));
+    ASSERT_EQ(opus_packet_get_nb_samples(packet.data.data(), bytes, rate), samples);
+    std::array<opus_int16, samples> pcm{};
+    ASSERT_EQ(opus_decode(decoder.get(), packet.data.data(), bytes, pcm.data(), samples, 0), samples);
+    expected.insert(expected.end(), pcm.begin(), pcm.end());
+    if (expected.size() == samples && GetParam() > 200) {
+      ASSERT_EQ(opus_decoder_ctl(decoder.get(), OPUS_RESET_STATE), OPUS_OK);
+    }
+  }
+
+  std::vector<std::int16_t> actual;
+  std::atomic<int> elapsed_ms{0};
+  std::promise<void> first_captured;
+  auto first = first_captured.get_future();
+  std::promise<void> captured;
+  auto result = captured.get_future();
+  OutboundAudioTrack track(
+      "/opus_jitter",
+      [&](const std::string&, int, int) {
+        return TopicForwarder::AudioTrackSink{[&](const livekit::AudioFrame& frame) {
+                                                actual.insert(actual.end(), frame.data().begin(), frame.data().end());
+                                                if (actual.size() == samples) {
+                                                  first_captured.set_value();
+                                                }
+                                                if (actual.size() == expected.size()) {
+                                                  captured.set_value();
+                                                }
+                                              },
+                                              []() {}};
+      },
+      []() { return true; }, rclcpp::get_logger("outbound_audio_test"),
+      [](OutboundAudioTrack::Failure) { ADD_FAILURE() << "Unexpected audio track failure"; }, kCompressedAudioMsgType,
+      [&]() { return std::chrono::steady_clock::time_point{} + std::chrono::milliseconds(elapsed_ms.load()); });
+  ASSERT_EQ(track.enqueue(packets[0]), AudioPcmQueue::PushResult::Accepted);
+  // Advance only after capture, exercising jitter and a genuinely stale gap.
+  ASSERT_EQ(first.wait_for(2s), std::future_status::ready);
+  elapsed_ms.store(GetParam());
+  EXPECT_EQ(track.enqueue(packets[1]), AudioPcmQueue::PushResult::Accepted);
+  EXPECT_EQ(result.wait_for(2s), std::future_status::ready);
+  track.stop();
+  EXPECT_EQ(actual, expected);
+}
+
+INSTANTIATE_TEST_SUITE_P(InputGaps, OpusInputGapTest, ::testing::Values(140, 240));
+
 TEST(OutboundAudioTrackTest, SlowPublicationDoesNotReportQueueOverflow) {
   using namespace std::chrono_literals;
   std::promise<void> publishing;
@@ -272,16 +368,16 @@ TEST(OutboundAudioTrackTest, SlowPublicationDoesNotReportQueueOverflow) {
   writePcm16(std::vector<std::int16_t>(160U, 12), chunk.data);
   EXPECT_EQ(track.enqueue(chunk), AudioPcmQueue::PushResult::Accepted);
   ASSERT_EQ(started.wait_for(2s), std::future_status::ready);
-  // Supply 200 ms of audio while publication is blocked. The gate makes this
+  // Supply 300 ms of audio while publication is blocked. The gate makes this
   // deterministic without relying on network latency or producer scheduling.
-  for (int i = 0; i < 20; ++i) {
+  for (int i = 0; i < 30; ++i) {
     EXPECT_EQ(track.enqueue(chunk), AudioPcmQueue::PushResult::Accepted);
   }
   release.set_value();
   EXPECT_EQ(frame.wait_for(2s), std::future_status::ready);
   // Once published, genuine capture backpressure must still report overflow.
   AudioPcmQueue::PushResult result = AudioPcmQueue::PushResult::Accepted;
-  for (int i = 0; i < 11; ++i) {
+  for (int i = 0; i < 21; ++i) {
     result = track.enqueue(chunk);
   }
   EXPECT_EQ(result, AudioPcmQueue::PushResult::Overflow);

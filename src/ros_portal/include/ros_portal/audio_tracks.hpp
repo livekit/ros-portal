@@ -38,11 +38,16 @@ public:
   /// @brief Failure reported by the worker. Publish also covers unpublishing.
   enum class Failure { Publish, Capture };
 
+  /// @brief Monotonic clock used for input inactivity checks.
+  using InputClock = std::function<std::chrono::steady_clock::time_point()>;
+
   /// @brief Construct a worker for a single ROS topic.
   /// @param on_failure Required callback invoked on the worker thread. Must not throw.
+  /// @param input_clock Monotonic clock callable from subscription and worker threads. Must not throw.
   OutboundAudioTrack(std::string topic, TopicForwarder::PublishAudioTrack publish, IsRoomAvailableFn available,
                      rclcpp::Logger logger, std::function<void(Failure)> on_failure,
-                     std::string_view ros_type = kRawAudioMsgType);
+                     std::string_view ros_type = kRawAudioMsgType,
+                     InputClock input_clock = std::chrono::steady_clock::now);
   ~OutboundAudioTrack();
 
   /// @brief Validate and enqueue audio from the ROS subscription callback.
@@ -75,6 +80,7 @@ private:
   IsRoomAvailableFn available_;
   rclcpp::Logger logger_;
   std::function<void(Failure)> on_failure_;
+  InputClock input_clock_;
   std::mutex mutex_;
   std::condition_variable changed_;
   utils::AudioPcmQueue queue_;

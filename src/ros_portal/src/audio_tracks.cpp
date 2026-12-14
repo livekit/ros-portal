@@ -51,13 +51,15 @@ rclcpp::PublisherBase::SharedPtr createPublisher(const TopicForwarder::NodeInter
 
 OutboundAudioTrack::OutboundAudioTrack(std::string topic, TopicForwarder::PublishAudioTrack publish,
                                        IsRoomAvailableFn available, rclcpp::Logger logger,
-                                       std::function<void(Failure)> on_failure, std::string_view ros_type)
+                                       std::function<void(Failure)> on_failure, std::string_view ros_type,
+                                       InputClock input_clock)
     : topic_(std::move(topic)),
       ros_type_(ros_type),
       publish_(std::move(publish)),
       available_(std::move(available)),
       logger_(std::move(logger)),
       on_failure_(std::move(on_failure)),
+      input_clock_(std::move(input_clock)),
       decoder_(nullptr, opus_decoder_destroy),
       thread_(&OutboundAudioTrack::run, this) {}
 
@@ -98,7 +100,7 @@ utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const foxglove_msgs
   if (stopped_ || !available_()) {
     return utils::AudioPcmQueue::PushResult::Accepted;
   }
-  if (SteadyClock::now() - last_chunk_ > utils::kAudioQueueDuration) {
+  if (input_clock_() - last_chunk_ > utils::kAudioInputTimeout) {
     resetInput();
   }
   if (message.format != "opus" || message.data.empty() || message.data.size() > kMaxOpusInputBytes) {
@@ -107,7 +109,7 @@ utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const foxglove_msgs
   }
   const auto bytes = static_cast<opus_int32>(message.data.size());
   const int samples = opus_packet_get_nb_samples(message.data.data(), bytes, kOpusRate);
-  if (samples <= 0 || samples > kOpusRate / 10) {
+  if (samples <= 0 || samples > kOpusRate * utils::kMaxAudioChunkDuration.count() / 1000) {
     resetInput();
     return utils::AudioPcmQueue::PushResult::Invalid;
   }
@@ -142,7 +144,7 @@ utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const foxglove_msgs
 }
 
 void OutboundAudioTrack::prepareInput(int rate) {
-  if (publishing_ || SteadyClock::now() - last_chunk_ > utils::kAudioQueueDuration) {
+  if (publishing_ || input_clock_() - last_chunk_ > utils::kAudioInputTimeout) {
     queue_.clear();
   }
   // The LiveKit AudioSource keeps its first rate, so a new rate cannot be forwarded.
@@ -158,7 +160,7 @@ utils::AudioPcmQueue::PushResult OutboundAudioTrack::finishEnqueue(utils::AudioP
     resetInput();
     return result;
   }
-  last_chunk_ = SteadyClock::now();
+  last_chunk_ = input_clock_();
   changed_.notify_one();
   return result;
 }
@@ -204,7 +206,7 @@ void OutboundAudioTrack::run() {
       if (stopped_) {
         break;
       }
-      if (!available_() || SteadyClock::now() - last_chunk_ > utils::kAudioQueueDuration) {
+      if (!available_() || input_clock_() - last_chunk_ > utils::kAudioInputTimeout) {
         queue_.clear();
       }
       if (!queue_.ready()) {

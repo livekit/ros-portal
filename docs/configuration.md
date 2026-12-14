@@ -560,9 +560,11 @@ Limit each `pcm-s16` or Opus message to 100 ms of audio. Limit each Opus
 message to 16 KiB. ROS Portal drops messages with unsupported formats and
 repeats the error message at most once every five seconds.
 
-ROS Portal queues up to 100 ms of audio for each outbound topic. It sends
+ROS Portal queues up to 200 ms of audio for each outbound topic, allowing
+100 ms messages to arrive early without dropping pending samples. It sends
 10 ms frames to LiveKit. If the queue fills, ROS Portal drops the oldest
-samples.
+samples. An input gap longer than 200 ms clears pending samples and resets
+the Opus decoder before the next packet.
 
 ##### Receive audio
 

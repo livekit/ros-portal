@@ -28,7 +28,12 @@ constexpr int kOutboundAudioChannels = 1;
 /// @brief Largest input channel count.
 constexpr int kMaxAudioChannels = 255;
 constexpr std::chrono::milliseconds kAudioFramePeriod{10};
-constexpr std::chrono::milliseconds kAudioQueueDuration{100};
+/// @brief Maximum duration of one input message, independent of buffering headroom.
+constexpr std::chrono::milliseconds kMaxAudioChunkDuration{100};
+/// @brief Bounded backlog allowing a maximum-size chunk to arrive early.
+constexpr std::chrono::milliseconds kAudioQueueDuration{200};
+/// @brief Allow one maximum-size message interval plus arrival jitter before resetting input.
+constexpr std::chrono::milliseconds kAudioInputTimeout{200};
 constexpr int kMinAudioRate = 8000;
 constexpr int kMaxAudioRate = 48000;
 
@@ -56,7 +61,7 @@ bool readPcmMono(std::string_view format, int channels, const std::vector<std::u
 /// @brief Encode signed 16-bit samples in Foxglove's little-endian byte order.
 void writePcm16(const std::vector<std::int16_t>& samples, std::vector<std::uint8_t>& bytes);
 
-/// @brief Assemble 10 ms PCM frames with at most 100 ms of queued audio.
+/// @brief Assemble 10 ms PCM frames with at most 200 ms of queued audio.
 /// Synchronization and pacing belong to the caller.
 class AudioPcmQueue {
 public:
@@ -67,7 +72,7 @@ public:
     std::size_t size{0};
   };
 
-  /// @brief Queue a chunk, rejecting invalid samples or changes in stream format.
+  /// @brief Queue up to 100 ms, rejecting invalid samples or changes in stream format.
   PushResult push(int rate, int channels, const std::vector<std::int16_t>& samples);
 
   /// @brief Fill and commit a mono chunk through one or two writable regions.

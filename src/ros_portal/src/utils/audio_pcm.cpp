@@ -163,8 +163,9 @@ AudioPcmQueue::PushResult AudioPcmQueue::prepareWrite(int rate, std::size_t coun
     return PushResult::Invalid;
   }
   const auto frame_size = static_cast<std::size_t>(rate / 100);
-  const auto capacity = frame_size * 10U;
-  if (count == 0 || count > capacity) {
+  const auto capacity = frame_size * static_cast<std::size_t>(kAudioQueueDuration / kAudioFramePeriod);
+  const auto max_chunk = frame_size * static_cast<std::size_t>(kMaxAudioChunkDuration / kAudioFramePeriod);
+  if (count == 0 || count > max_chunk) {
     return PushResult::Invalid;
   }
   if (rate_ == 0) {

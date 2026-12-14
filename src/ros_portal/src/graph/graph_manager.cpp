@@ -109,29 +109,38 @@ ServiceGraphSnapshot GraphManager::services() {
 }
 
 void GraphManager::discoveryLoop() {
+  const auto context = node_interfaces_.node_base->get_context();
+  const auto running = [this, &context]() { return !stop_requested_.load() && rclcpp::ok(context); };
   try {
-    reconcileIfChanged(topics());
+    if (running()) {
+      reconcileIfChanged(topics());
+    }
     constexpr auto kDebounce = std::chrono::milliseconds(20);
 
-    while (!stop_requested_.load() && rclcpp::ok(node_interfaces_.node_base->get_context())) {
+    while (running()) {
       graph_->wait_for_graph_change(event_, nextWait());
-      if (stop_requested_.load()) {
+      if (!running()) {
         break;
       }
       if (event_->check_and_clear()) {
         std::this_thread::sleep_for(kDebounce);
+        if (!running()) {
+          break;
+        }
         event_->check_and_clear();
         invalidate();
         reconcileIfChanged(topics());
       }
-      callbacks_.reap_expired_subscriptions();
+      if (running()) {
+        callbacks_.reap_expired_subscriptions();
+      }
     }
   } catch (const std::exception& error) {
-    if (!stop_requested_.load()) {
+    if (running()) {
       RCLCPP_ERROR(logger_, "ROS graph discovery stopped after an error: %s", error.what());
     }
   } catch (...) {
-    if (!stop_requested_.load()) {
+    if (running()) {
       RCLCPP_ERROR(logger_, "ROS graph discovery stopped after an unknown error");
     }
   }

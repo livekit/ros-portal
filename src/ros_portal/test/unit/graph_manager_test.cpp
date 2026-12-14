@@ -136,6 +136,37 @@ TEST(GraphManagerTest, StartsWorkerAndReconcilesInitialSnapshot) {
   EXPECT_FALSE(manager.active());
 }
 
+TEST(GraphManagerTest, SkipsReapWhenContextShutsDownDuringReconcile) {
+  const ros_portal::test::ScopedRosGraph graph(ros_portal::test::testDomainIds().first);
+  const auto node =
+      std::make_shared<rclcpp::Node>("graph_manager_shutdown_test", rclcpp::NodeOptions().context(graph.context()));
+  constexpr auto kTopic = "/graph_manager_shutdown";
+  std::atomic_bool reconciled_initial_snapshot{false};
+  std::atomic_bool reaped_after_shutdown{false};
+
+  auto graph_callbacks = callbacks();
+  graph_callbacks.reconcile_topics = [&](const TopicNamesAndTypes& topics) {
+    if (topics.count(kTopic) != 0U) {
+      graph.context()->shutdown("shutdown during graph reconciliation");
+    }
+    reconciled_initial_snapshot.store(true);
+    return true;
+  };
+  graph_callbacks.reap_expired_subscriptions = [&]() {
+    if (!rclcpp::ok(graph.context())) {
+      reaped_after_shutdown.store(true);
+    }
+  };
+  GraphManager manager(nodeInterfaces(*node), std::move(graph_callbacks));
+
+  ASSERT_TRUE(manager.start());
+  ASSERT_TRUE(waitUntil([&]() { return reconciled_initial_snapshot.load(); }));
+  const auto publisher = node->create_publisher<std_msgs::msg::String>(kTopic, 10);
+  ASSERT_TRUE(waitUntil([&]() { return !manager.active(); }));
+  EXPECT_FALSE(rclcpp::ok(graph.context()));
+  EXPECT_FALSE(reaped_after_shutdown.load());
+}
+
 TEST(GraphManagerTest, SkipsRedundantReconcileForUnchangedTopicGraph) {
   // Runs on an isolated ROS domain: the default domain is shared with the launch tests,
   // whose nodes add and remove real topics and would legitimately trigger reconciliation.

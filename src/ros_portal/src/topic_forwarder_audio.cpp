@@ -18,7 +18,6 @@
 #include <livekit/track.h>
 
 #include <algorithm>
-#include <rclcpp/create_publisher.hpp>
 #include <rclcpp/create_subscription.hpp>
 #include <rclcpp/logging.hpp>
 #include <rclcpp/topic_statistics_state.hpp>
@@ -41,38 +40,7 @@ const char* rejectReason(std::string_view type) {
   return "RawAudio must be pcm-s16 at 8 to 48 kHz in 100 Hz steps, at an unchanged rate, with at most 100 ms per "
          "message";
 }
-
-template <typename Message>
-rclcpp::PublisherBase::SharedPtr createPublisher(const TopicForwarder::NodeInterfaces& node, const std::string& topic,
-                                                 const rclcpp::QoS& qos,
-                                                 std::shared_ptr<rclcpp::Publisher<Message>>& publisher) {
-  auto parameters = node.node_parameters;
-  auto topics = node.node_topics;
-  publisher = rclcpp::create_publisher<Message>(parameters, topics, topic, qos);
-  return publisher;
-}
 } // namespace
-
-InboundAudioTrack::Publish makeInboundAudioPublish(const TopicForwarder::NodeInterfaces& node, const std::string& topic,
-                                                   std::string_view type, const rclcpp::QoS& qos,
-                                                   const rclcpp::Clock::SharedPtr& clock,
-                                                   std::vector<rclcpp::PublisherBase::SharedPtr>& publishers) {
-  if (type == kRawAudioMsgType) {
-    std::shared_ptr<rclcpp::Publisher<foxglove_msgs::msg::RawAudio>> publisher;
-    publishers.push_back(createPublisher(node, topic, qos, publisher));
-    auto message = std::make_shared<foxglove_msgs::msg::RawAudio>();
-    message->format = "pcm-s16";
-    return [publisher, message, clock](const livekit::AudioFrame& frame) {
-      message->timestamp = clock->now();
-      message->sample_rate = static_cast<std::uint32_t>(frame.sampleRate());
-      message->number_of_channels = static_cast<std::uint32_t>(frame.numChannels());
-      utils::writePcm16(frame.data(), message->data);
-      publisher->publish(*message);
-    };
-  }
-
-  throw std::invalid_argument("unsupported inbound audio type " + std::string(type));
-}
 
 void TopicForwarder::createAudioSubscriber(const std::string& topic_name, std::string_view topic_type) {
   const auto qos = determineQoS(topic_name);

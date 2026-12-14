@@ -21,7 +21,9 @@
 #include <opus/opus.h>
 
 #include <exception>
+#include <rclcpp/create_publisher.hpp>
 #include <rclcpp/logging.hpp>
+#include <stdexcept>
 #include <utility>
 
 #include "ros_portal/utils/reader_alive_guard.hpp"
@@ -33,6 +35,16 @@ using SteadyClock = std::chrono::steady_clock;
 constexpr auto kAudioPublishRetry = std::chrono::seconds(1);
 constexpr int kOpusRate = 48000;
 constexpr std::size_t kMaxOpusInputBytes = 16'384U;
+
+template <typename Message>
+rclcpp::PublisherBase::SharedPtr createPublisher(const TopicForwarder::NodeInterfaces& node, const std::string& topic,
+                                                 const rclcpp::QoS& qos,
+                                                 std::shared_ptr<rclcpp::Publisher<Message>>& publisher) {
+  auto parameters = node.node_parameters;
+  auto topics = node.node_topics;
+  publisher = rclcpp::create_publisher<Message>(parameters, topics, topic, qos);
+  return publisher;
+}
 } // namespace
 
 OutboundAudioTrack::OutboundAudioTrack(std::string topic, TopicForwarder::PublishAudioTrack publish,
@@ -206,6 +218,27 @@ void OutboundAudioTrack::run() {
       RCLCPP_WARN(logger_, "Failed to unpublish LiveKit audio track '%s': %s", topic_.c_str(), error.what());
     }
   }
+}
+
+InboundAudioTrack::Publish makeInboundAudioPublish(const TopicForwarder::NodeInterfaces& node, const std::string& topic,
+                                                   std::string_view type, const rclcpp::QoS& qos,
+                                                   const rclcpp::Clock::SharedPtr& clock,
+                                                   std::vector<rclcpp::PublisherBase::SharedPtr>& publishers) {
+  if (type == kRawAudioMsgType) {
+    std::shared_ptr<rclcpp::Publisher<foxglove_msgs::msg::RawAudio>> publisher;
+    publishers.push_back(createPublisher(node, topic, qos, publisher));
+    auto message = std::make_shared<foxglove_msgs::msg::RawAudio>();
+    message->format = "pcm-s16";
+    return [publisher, message, clock](const livekit::AudioFrame& frame) {
+      message->timestamp = clock->now();
+      message->sample_rate = static_cast<std::uint32_t>(frame.sampleRate());
+      message->number_of_channels = static_cast<std::uint32_t>(frame.numChannels());
+      utils::writePcm16(frame.data(), message->data);
+      publisher->publish(*message);
+    };
+  }
+
+  throw std::invalid_argument("unsupported inbound audio type " + std::string(type));
 }
 
 InboundAudioTrack::InboundAudioTrack(Route route, Publish publish, std::vector<AudioWriterGid> writer_gids,

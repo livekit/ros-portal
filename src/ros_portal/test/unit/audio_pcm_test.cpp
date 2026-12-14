@@ -238,6 +238,58 @@ TEST(OutboundAudioTrackTest, CapturesCompleteFramesAndContinuesAfterTimeout) {
   EXPECT_EQ(failures, (std::vector{OutboundAudioTrack::Failure::Capture}));
 }
 
+TEST(OutboundAudioTrackTest, SlowPublicationDoesNotReportQueueOverflow) {
+  using namespace std::chrono_literals;
+  std::promise<void> publishing;
+  auto started = publishing.get_future();
+  std::promise<void> release;
+  auto resume = release.get_future();
+  std::promise<void> captured;
+  auto frame = captured.get_future();
+  std::atomic_bool captured_once{false};
+  std::promise<void> release_capture;
+  auto resume_capture = release_capture.get_future();
+  OutboundAudioTrack track(
+      "/slow_publish",
+      [&](const std::string&, int, int) {
+        publishing.set_value();
+        // Bound this wait so a failed assertion cannot hang worker teardown.
+        EXPECT_EQ(resume.wait_for(5s), std::future_status::ready);
+        return TopicForwarder::AudioTrackSink{[&](const livekit::AudioFrame&) {
+                                                if (!captured_once.exchange(true)) {
+                                                  captured.set_value();
+                                                  EXPECT_EQ(resume_capture.wait_for(5s), std::future_status::ready);
+                                                }
+                                              },
+                                              []() {}};
+      },
+      []() { return true; }, rclcpp::get_logger("outbound_audio_test"),
+      [](OutboundAudioTrack::Failure) { ADD_FAILURE() << "Unexpected audio track failure"; });
+  foxglove_msgs::msg::RawAudio chunk;
+  chunk.sample_rate = 16000;
+  chunk.number_of_channels = 1;
+  chunk.format = "pcm-s16";
+  writePcm16(std::vector<std::int16_t>(160U, 12), chunk.data);
+  EXPECT_EQ(track.enqueue(chunk), AudioPcmQueue::PushResult::Accepted);
+  ASSERT_EQ(started.wait_for(2s), std::future_status::ready);
+  // Supply 200 ms of audio while publication is blocked. The gate makes this
+  // deterministic without relying on network latency or producer scheduling.
+  for (int i = 0; i < 20; ++i) {
+    EXPECT_EQ(track.enqueue(chunk), AudioPcmQueue::PushResult::Accepted);
+  }
+  release.set_value();
+  EXPECT_EQ(frame.wait_for(2s), std::future_status::ready);
+  // Once published, genuine capture backpressure must still report overflow.
+  AudioPcmQueue::PushResult result = AudioPcmQueue::PushResult::Accepted;
+  for (int i = 0; i < 11; ++i) {
+    result = track.enqueue(chunk);
+  }
+  EXPECT_EQ(result, AudioPcmQueue::PushResult::Overflow);
+  release_capture.set_value();
+  track.stop();
+  EXPECT_TRUE(track.published());
+}
+
 /// Capture the first frame that the worker publishes, with its rate.
 class CapturedAudio {
 public:

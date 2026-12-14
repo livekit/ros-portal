@@ -142,7 +142,7 @@ utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const foxglove_msgs
 }
 
 void OutboundAudioTrack::prepareInput(int rate) {
-  if (SteadyClock::now() - last_chunk_ > utils::kAudioQueueDuration) {
+  if (publishing_ || SteadyClock::now() - last_chunk_ > utils::kAudioQueueDuration) {
     queue_.clear();
   }
   // The LiveKit AudioSource keeps its first rate, so a new rate cannot be forwarded.
@@ -196,6 +196,7 @@ void OutboundAudioTrack::run() {
 
   while (true) {
     int rate = 0;
+    bool publish_now = false;
     {
       std::unique_lock<std::mutex> lock(mutex_);
       changed_.wait(lock, [this]() { return stopped_ || queue_.ready(); });
@@ -214,15 +215,21 @@ void OutboundAudioTrack::run() {
         frame = livekit::AudioFrame::create(rate, utils::kOutboundAudioChannels, rate / 100);
       }
       queue_.pop(frame.data());
+      publish_now = !sink.capture_frame && SteadyClock::now() >= next_publish;
+      publishing_ = publish_now;
     }
     const auto popped = SteadyClock::now();
 
-    if (!sink.capture_frame && SteadyClock::now() >= next_publish) {
+    if (publish_now) {
       next_publish = SteadyClock::now() + kAudioPublishRetry;
       try {
         sink = publish_(topic_, rate, utils::kOutboundAudioChannels);
       } catch (const std::exception& error) {
         RCLCPP_WARN(logger_, "Failed to publish LiveKit audio track '%s': %s", topic_.c_str(), error.what());
+      }
+      {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        publishing_ = false;
       }
       published_.store(static_cast<bool>(sink.capture_frame));
       if (sink.capture_frame) {

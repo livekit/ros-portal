@@ -59,7 +59,8 @@ public:
   bool published() const { return published_.load(); }
 
 private:
-  /// @brief Drop stale PCM and warn about rate changes with the worker mutex held.
+  /// @brief Retain the latest chunk during publication, drop stale PCM, and check rate changes.
+  /// @note Requires the worker mutex.
   void prepareInput(int rate);
   /// @brief Reset invalid input or wake the worker after committing PCM.
   utils::AudioPcmQueue::PushResult finishEnqueue(utils::AudioPcmQueue::PushResult result);
@@ -81,6 +82,8 @@ private:
   std::unique_ptr<OpusDecoder, void (*)(OpusDecoder*)> decoder_;
   std::chrono::steady_clock::time_point last_chunk_{};
   int logged_rate_change_{0};
+  // Protected by mutex_; retain only the latest input chunk during SDK publication.
+  bool publishing_{false};
   bool stopped_{false};
   std::atomic_bool published_{false};
   std::thread thread_;

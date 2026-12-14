@@ -20,6 +20,7 @@
 #include <livekit/remote_track_publication.h>
 #include <opus/opus.h>
 
+#include <algorithm>
 #include <exception>
 #include <rclcpp/create_publisher.hpp>
 #include <rclcpp/logging.hpp>
@@ -32,6 +33,7 @@ namespace ros_portal {
 
 namespace {
 using SteadyClock = std::chrono::steady_clock;
+using WriteRegion = utils::AudioPcmQueue::WriteRegion;
 constexpr auto kAudioPublishRetry = std::chrono::seconds(1);
 constexpr int kOpusRate = 48000;
 constexpr std::size_t kMaxOpusInputBytes = 16'384U;
@@ -67,12 +69,28 @@ utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const foxglove_msgs
     return utils::AudioPcmQueue::PushResult::Accepted;
   }
   if (message.format != "pcm-s16" || message.sample_rate > static_cast<std::uint32_t>(utils::kMaxAudioRate) ||
-      message.number_of_channels > static_cast<std::uint32_t>(utils::kMaxAudioChannels) ||
-      !utils::readPcmMono("S16LE", static_cast<int>(message.number_of_channels), message.data, pcm_)) {
+      message.number_of_channels > static_cast<std::uint32_t>(utils::kMaxAudioChannels)) {
     resetInput();
     return utils::AudioPcmQueue::PushResult::Invalid;
   }
-  return enqueuePcm(static_cast<int>(message.sample_rate));
+  const auto channels = static_cast<int>(message.number_of_channels);
+  const auto count = utils::pcmS16LeSampleCount(channels, message.data.size());
+  if (count == 0) {
+    resetInput();
+    return utils::AudioPcmQueue::PushResult::Invalid;
+  }
+  const auto rate = static_cast<int>(message.sample_rate);
+  prepareInput(rate);
+  const auto* data = message.data.data();
+  const auto result = queue_.pushDecoded(rate, count, [data, channels](WriteRegion first, WriteRegion second) {
+    utils::decodePcmS16Le(data, channels, first.data, first.size);
+    if (second.size != 0) {
+      const auto offset = first.size * static_cast<std::size_t>(channels) * 2U;
+      utils::decodePcmS16Le(data + offset, channels, second.data, second.size);
+    }
+    return true;
+  });
+  return finishEnqueue(result);
 }
 
 utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const foxglove_msgs::msg::CompressedAudio& message) {
@@ -96,17 +114,35 @@ utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueue(const foxglove_msgs
   if (!decoder_) {
     decoder_.reset(opus_decoder_create(kOpusRate, utils::kOutboundAudioChannels, nullptr));
   }
-  pcm_.resize(static_cast<std::size_t>(samples));
-  if (!decoder_ || opus_decode(decoder_.get(), message.data.data(), bytes, pcm_.data(), samples, 0) != samples) {
+  if (!decoder_) {
     resetInput();
     return utils::AudioPcmQueue::PushResult::Invalid;
   }
-  return enqueuePcm(kOpusRate);
+  prepareInput(kOpusRate);
+  const auto count = static_cast<std::size_t>(samples);
+  const auto* data = message.data.data();
+  const auto result =
+      queue_.pushDecoded(kOpusRate, count, [this, data, bytes, samples, count](WriteRegion first, WriteRegion second) {
+        auto* output = first.data;
+        if (second.size != 0) {
+          // Opus requires a contiguous output buffer, even when the queue wraps.
+          opus_scratch_.resize(count);
+          output = opus_scratch_.data();
+        }
+        if (opus_decode(decoder_.get(), data, bytes, output, samples, 0) != samples) {
+          return false;
+        }
+        if (second.size != 0) {
+          std::copy_n(output, first.size, first.data);
+          std::copy_n(output + first.size, second.size, second.data);
+        }
+        return true;
+      });
+  return finishEnqueue(result);
 }
 
-utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueuePcm(int rate) {
-  const auto now = SteadyClock::now();
-  if (now - last_chunk_ > utils::kAudioQueueDuration) {
+void OutboundAudioTrack::prepareInput(int rate) {
+  if (SteadyClock::now() - last_chunk_ > utils::kAudioQueueDuration) {
     queue_.clear();
   }
   // The LiveKit AudioSource keeps its first rate, so a new rate cannot be forwarded.
@@ -115,12 +151,14 @@ utils::AudioPcmQueue::PushResult OutboundAudioTrack::enqueuePcm(int rate) {
     RCLCPP_ERROR(logger_, "Audio on '%s' changed sample rate from %d Hz to %d Hz; restart the node to forward it",
                  topic_.c_str(), queue_.rate(), rate);
   }
-  const auto result = queue_.push(rate, utils::kOutboundAudioChannels, pcm_);
+}
+
+utils::AudioPcmQueue::PushResult OutboundAudioTrack::finishEnqueue(utils::AudioPcmQueue::PushResult result) {
   if (result == utils::AudioPcmQueue::PushResult::Invalid) {
     resetInput();
     return result;
   }
-  last_chunk_ = now;
+  last_chunk_ = SteadyClock::now();
   changed_.notify_one();
   return result;
 }

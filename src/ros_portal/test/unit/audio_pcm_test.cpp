@@ -16,6 +16,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <future>
 #include <stdexcept>
 
@@ -32,8 +33,11 @@ TEST(FoxglovePcmTest, UsesLittleEndianSignedSamples) {
   std::vector<std::int16_t> decoded;
   EXPECT_TRUE(readPcm16(bytes, decoded));
   EXPECT_EQ(decoded, expected);
+  EXPECT_TRUE(readPcmMono("S16LE", 1, bytes, decoded));
+  EXPECT_EQ(decoded, expected);
   bytes.pop_back();
   EXPECT_FALSE(readPcm16(bytes, decoded));
+  EXPECT_FALSE(readPcmMono("S16LE", 1, bytes, decoded));
 }
 
 TEST(AudioPcmFormatTest, DecodesGStreamerFormatsAndMixesToMono) {
@@ -124,6 +128,57 @@ TEST(AudioPcmQueueTest, OverflowKeepsThePendingPartialFrame) {
   EXPECT_FALSE(queue.ready());
 }
 
+TEST(AudioPcmQueueTest, ReservationAndPopCanWrapAfterOverflow) {
+  AudioPcmQueue queue;
+  ASSERT_EQ(queue.push(8000, 1, std::vector<std::int16_t>(750U, 1)), AudioPcmQueue::PushResult::Accepted);
+  std::vector<std::int16_t> frame;
+  for (int i = 0; i < 9; ++i) {
+    ASSERT_TRUE(queue.ready());
+    queue.pop(frame);
+  }
+  ASSERT_FALSE(queue.ready());
+
+  const auto result = queue.pushDecoded(8000, 800U, [](auto first, auto second) {
+    EXPECT_EQ(first.size, 50U);
+    EXPECT_EQ(second.size, 750U);
+    std::fill_n(first.data, first.size, 2);
+    std::fill_n(second.data, second.size, 3);
+    return true;
+  });
+  EXPECT_EQ(result, AudioPcmQueue::PushResult::Overflow);
+  ASSERT_TRUE(queue.ready());
+  queue.pop(frame);
+  std::vector<std::int16_t> expected(50U, 2);
+  expected.resize(80U, 3);
+  EXPECT_EQ(frame, expected);
+  for (int i = 0; i < 9; ++i) {
+    ASSERT_TRUE(queue.ready());
+    queue.pop(frame);
+    EXPECT_EQ(frame, std::vector<std::int16_t>(80U, 3));
+  }
+  EXPECT_FALSE(queue.ready());
+}
+
+TEST(AudioPcmQueueTest, FailedWriteDiscardsPendingSamplesAndKeepsEstablishedRate) {
+  AudioPcmQueue queue;
+  const auto fail_after_write = [](auto first, auto) {
+    first.data[0] = 99;
+    return false;
+  };
+  EXPECT_EQ(queue.pushDecoded(16000, 160U, fail_after_write), AudioPcmQueue::PushResult::Invalid);
+  EXPECT_EQ(queue.rate(), 0);
+  EXPECT_FALSE(queue.ready());
+
+  ASSERT_EQ(queue.push(8000, 1, std::vector<std::int16_t>(80U, 1)), AudioPcmQueue::PushResult::Accepted);
+  EXPECT_EQ(queue.pushDecoded(8000, 800U, fail_after_write), AudioPcmQueue::PushResult::Invalid);
+  EXPECT_EQ(queue.rate(), 8000);
+  EXPECT_FALSE(queue.ready());
+  ASSERT_EQ(queue.push(8000, 1, std::vector<std::int16_t>(80U, 2)), AudioPcmQueue::PushResult::Accepted);
+  std::vector<std::int16_t> frame;
+  queue.pop(frame);
+  EXPECT_EQ(frame, std::vector<std::int16_t>(80U, 2));
+}
+
 TEST(OutboundAudioTrackTest, RejectsUnsupportedCodecsAndMalformedOpus) {
   std::size_t failures = 0;
   OutboundAudioTrack track(
@@ -135,6 +190,9 @@ TEST(OutboundAudioTrackTest, RejectsUnsupportedCodecsAndMalformedOpus) {
   message.data = {3};
   EXPECT_EQ(track.enqueue(message), AudioPcmQueue::PushResult::Invalid);
   message.format = "opus";
+  EXPECT_EQ(track.enqueue(message), AudioPcmQueue::PushResult::Invalid);
+  // The TOC reports two frames, but the packet ends before its padding length.
+  message.data = {0x83, 0x42};
   EXPECT_EQ(track.enqueue(message), AudioPcmQueue::PushResult::Invalid);
   message.data.clear();
   EXPECT_EQ(track.enqueue(message), AudioPcmQueue::PushResult::Invalid);

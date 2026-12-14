@@ -38,6 +38,12 @@ bool isSupportedAudioRate(int rate);
 /// @brief Decode whole signed 16-bit little-endian samples.
 bool readPcm16(const std::vector<std::uint8_t>& bytes, std::vector<std::int16_t>& samples);
 
+/// @brief Count mono output samples for interleaved S16LE input, or return zero for invalid input.
+std::size_t pcmS16LeSampleCount(int channels, std::size_t byte_count);
+
+/// @brief Decode validated S16LE frames into sample_count mono samples.
+void decodePcmS16Le(const std::uint8_t* bytes, int channels, std::int16_t* samples, std::size_t sample_count);
+
 /// @brief Decode interleaved PCM in a GStreamer sample format and average its channels to mono.
 /// @param format One of S8, U8, S16LE, S16BE, S24LE, S32LE, or F32LE. Foxglove `pcm-s16` is S16LE.
 /// @param channels Interleaved channel count, 1 to kMaxAudioChannels.
@@ -56,8 +62,35 @@ class AudioPcmQueue {
 public:
   enum class PushResult { Accepted, Overflow, Invalid };
 
+  struct WriteRegion {
+    std::int16_t* data{nullptr};
+    std::size_t size{0};
+  };
+
   /// @brief Queue a chunk, rejecting invalid samples or changes in stream format.
   PushResult push(int rate, int channels, const std::vector<std::int16_t>& samples);
+
+  /// @brief Fill and commit a mono chunk through one or two writable regions.
+  /// The writer must fill both regions and return true on success. On failure, pending audio
+  /// is discarded because the reservation may have reused space from the oldest queued samples.
+  /// The writer must not retain the regions or call back into the queue.
+  template <typename Write>
+  PushResult pushDecoded(int rate, std::size_t count, const Write& write) {
+    WriteRegion first;
+    WriteRegion second;
+    const auto result = prepareWrite(rate, count, first, second);
+    if (result == PushResult::Invalid) {
+      return result;
+    }
+    if (!write(first, second)) {
+      clear();
+      return PushResult::Invalid;
+    }
+    rate_ = rate;
+    frame_size_ = static_cast<std::size_t>(rate / 100);
+    size_ += count;
+    return result;
+  }
 
   /// @brief Move the next complete frame into a reusable sample buffer.
   void pop(std::vector<std::int16_t>& destination);
@@ -72,9 +105,14 @@ public:
   int rate() const;
 
 private:
+  /// @brief Validate the chunk and reuse storage from any frames dropped on overflow.
+  PushResult prepareWrite(int rate, std::size_t count, WriteRegion& first, WriteRegion& second);
+
   std::vector<std::int16_t> samples_;
   int rate_{0};
   std::size_t frame_size_{0};
+  std::size_t head_{0};
+  std::size_t size_{0};
 };
 
 } // namespace ros_portal::utils

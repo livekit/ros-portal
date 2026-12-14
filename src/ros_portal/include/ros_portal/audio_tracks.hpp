@@ -59,8 +59,10 @@ public:
   bool published() const { return published_.load(); }
 
 private:
-  /// @brief Queue converted PCM with the worker mutex held.
-  utils::AudioPcmQueue::PushResult enqueuePcm(int rate);
+  /// @brief Drop stale PCM and warn about rate changes with the worker mutex held.
+  void prepareInput(int rate);
+  /// @brief Reset invalid input or wake the worker after committing PCM.
+  utils::AudioPcmQueue::PushResult finishEnqueue(utils::AudioPcmQueue::PushResult result);
   /// @brief Clear queued samples and decoder state with the worker mutex held.
   void resetInput();
   /// @brief Pace complete frames and keep SDK calls on this worker.
@@ -75,7 +77,7 @@ private:
   std::mutex mutex_;
   std::condition_variable changed_;
   utils::AudioPcmQueue queue_;
-  std::vector<std::int16_t> pcm_;
+  std::vector<std::int16_t> opus_scratch_;
   std::unique_ptr<OpusDecoder, void (*)(OpusDecoder*)> decoder_;
   std::chrono::steady_clock::time_point last_chunk_{};
   int logged_rate_change_{0};

@@ -616,9 +616,10 @@ details.
 
 #### Wake word and agent dispatch
 
-The top-level `agents` list connects ROS Portal to
-[livekit-wakeword-ros](https://github.com/livekit/livekit-wakeword-ros). Each
-agent has its own wake word topic. On a detection, ROS Portal sends a dispatch
+This requires the LiveKit Agents 2.0 API.
+
+The top-level `agents` list specifies agents that the ROS Portal can dispatch. Currently, dispatching requires a wakeword, specified via
+[livekit-wakeword-ros](https://github.com/livekit/livekit-wakeword-ros). On a wakeword detection, ROS Portal sends a dispatch
 request to the `dispatch_url` of that agent and unmutes its `ros_audio_topic`.
 
 | Field | Type | Required | Default | Description |
@@ -638,15 +639,17 @@ ros_portal:
       wakeword_topic: "/wakeword/detected"
       ros_audio_topic: "/audio/microphone"
       agent_audio_track: "/agent/speech"
+    # Dispatch only; no gated mic. Agent speech uses a normal inbound topic below.
     - name: "teleop"
       dispatch_url: "https://<project>.livekit.cloud/agents/teleop/_/dispatch"
       wakeword_topic: "/wakeword_teleop/detected"
-      ros_audio_topic: "/audio/microphone"
-      agent_audio_track: "/agent/speech"
   topics:
     # Always sent to the room, independent of the agents.
     - topic: "/audio/another_microphone"
       direction: out
+    # Accepted from any participant; not limited to the dispatched teleop agent.
+    - topic: "/teleop-agent/speech"
+      direction: in
 ```
 
 To send an audio topic to the room at all times, put it in `topics` and not in
@@ -658,23 +661,7 @@ For a LiveKit Cloud agent that serves an Agents 2.0 route, the URL is
 deployment segment is `_` for a deployed agent. For an agent that runs under
 `lk agent dev --deployment dev`, the segment is `dev`.
 
-##### Dispatch request
-
-On a wake word, ROS Portal loads a fresh token from its token source and sends
-this request:
-
-```http
-POST <dispatch_url>
-Authorization: Bearer <robot room token>
-Content-Type: application/json
-
-{"room": "<room name>", "robot_identity": "<ROS Portal identity>"}
-```
-
-The route must return `201` on success. ROS Portal reads an optional
-`dispatch_id` from the JSON response and logs it. Any other status, a
-connection failure, or no response within 10 seconds is a failure. Any
-backend that implements this contract can serve the route.
+> [!NOTE]: only one agent can run at a time. If an agent participant is already in the room or an earlier dispatch is still waiting for its agent, ROS Portal ignores the wake word and logs the name of the running agent.
 
 ##### Token grant
 
@@ -691,6 +678,7 @@ way:
 - Development token server: LiveKit Cloud mints this token without the grant,
   so wake word dispatch does not work with this source.
 
+This example mints a token for the `ros-portal` participant to join the `robo_room` room and be able to dispatch the `hey-ros` agent.
 ```python
 from datetime import timedelta
 from livekit import api
@@ -707,18 +695,6 @@ print(
 
 A literal token is the same on each wake word, so its lifetime must cover the
 whole run of the robot.
-
-##### One agent at a time
-
-Only one agent runs at a time. ROS Portal ignores a wake word, and logs the
-name of the running agent, in these cases:
-
-- An agent participant is in the room.
-- An earlier dispatch waits for its agent. A dispatch waits up to 15 seconds.
-
-ROS Portal takes the first agent participant that joins after a dispatch as the
-dispatched agent. When that participant leaves, the agent session ends. If a
-dispatch fails, ROS Portal logs the error and ends the session.
 
 ##### Audio gating
 

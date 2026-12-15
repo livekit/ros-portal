@@ -46,7 +46,7 @@
           }
         },
         "agents": {
-          "description": "Agents that ROS Portal dispatches on a wake word. Only one agent runs at a time.",
+          "description": "Agents that ROS Portal can dispatch. Only one agent runs at a time.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/agentConfig"

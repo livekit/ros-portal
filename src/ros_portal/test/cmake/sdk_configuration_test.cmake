@@ -17,7 +17,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/../../cmake")
 include(ConfigureLiveKitSDK)
 include(LiveKitSDK)
 unset(ENV{LIVEKIT_BUILD_SDK_FROM_SOURCE})
-set(LIVEKIT_SDK_VERSION "1.13.0")
+set(LIVEKIT_SDK_VERSION "1.13.2")
 
 # Simulate each supported target with a cached capture bundle. No network or SDK
 # checkout is needed, so the test also verifies that release builds are default.
@@ -42,7 +42,7 @@ function(check_target os processor triple digest extension)
     message(FATAL_ERROR "Incorrect capture bundle root: ${LIVEKIT_SDK_INSTALL_ROOT}")
   endif()
   if(NOT LIVEKIT_SDK_URL_USED STREQUAL
-      "https://github.com/livekit/client-sdk-cpp/releases/download/v1.13.0/${bundle}.${extension}")
+      "https://github.com/livekit/client-sdk-cpp/releases/download/v1.13.2/${bundle}.${extension}")
     message(FATAL_ERROR "Incorrect capture asset URL: ${LIVEKIT_SDK_URL_USED}")
   endif()
   # Check the built-in checksum separately because it is local to configure_sdk.
@@ -60,16 +60,16 @@ endfunction()
 if(TARGET_CASE)
   if(TARGET_CASE STREQUAL "linux-x64")
     check_target(UNIX x86_64 ubuntu-22.04-x64
-      f9c06f863697dd2d59d33929a242dcd03a9d6f9a80ffd82857ed76e068600f9d tar.gz)
+      f384d229fec2bc542c132aa53c2b81551d57d1ad5b342c25d7182bb4bd767668 tar.gz)
   elseif(TARGET_CASE STREQUAL "linux-arm64")
     check_target(UNIX aarch64 ubuntu-22.04-arm64
-      2a17d086a5c66eee366ce033a37adf083d827ef6d428d5980efe3e6c4a17591f tar.gz)
+      9cd9a175e5fe14ff6388c48ba8d9c2ce6e9096f1b146b5021720a67f3f4254c3 tar.gz)
   elseif(TARGET_CASE STREQUAL "macos-arm64")
     check_target(APPLE arm64 macos-arm64
-      39b0786e9ea099492b9e38ba857df96006f1c8b1523b7d7c82ca6dff04149daa tar.gz)
+      be6ccf14f604260b01e4e56584de90f7f02a2194b4e9cd261122cadeb9be4417 tar.gz)
   elseif(TARGET_CASE STREQUAL "windows-x64")
     check_target(WIN32 AMD64 windows-x64
-      0a0f26995a250ab605e7e3916b7e467a379c2d4751cf5fb2e733b707c20b5a45 zip)
+      a74a6b4f9049d91fb44b5f82e2bd76d5e3460e7f6b70ee68deaab402f2006a18 zip)
   elseif(TARGET_CASE STREQUAL "standard-cache")
     set(CMAKE_SYSTEM_PROCESSOR x86_64)
     set(WIN32 FALSE)

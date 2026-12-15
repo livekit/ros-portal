@@ -75,20 +75,20 @@ function(livekit_configure_sdk)
   include(LiveKitSDK)
   _lk_default_triple(_livekit_sdk_triple)
 
-  # Digests of the published v1.13.0 capture bundles (GitHub release assets).
-  if(NOT LIVEKIT_SDK_SHA256 AND LIVEKIT_SDK_VERSION STREQUAL "1.13.0")
+  # Digests of the published v1.13.2 capture bundles (GitHub release assets).
+  if(NOT LIVEKIT_SDK_SHA256 AND LIVEKIT_SDK_VERSION STREQUAL "1.13.2")
     if(_livekit_sdk_triple STREQUAL "ubuntu-22.04-x64")
       set(LIVEKIT_SDK_SHA256
-        "f9c06f863697dd2d59d33929a242dcd03a9d6f9a80ffd82857ed76e068600f9d")
+        "f384d229fec2bc542c132aa53c2b81551d57d1ad5b342c25d7182bb4bd767668")
     elseif(_livekit_sdk_triple STREQUAL "ubuntu-22.04-arm64")
       set(LIVEKIT_SDK_SHA256
-        "2a17d086a5c66eee366ce033a37adf083d827ef6d428d5980efe3e6c4a17591f")
+        "9cd9a175e5fe14ff6388c48ba8d9c2ce6e9096f1b146b5021720a67f3f4254c3")
     elseif(_livekit_sdk_triple STREQUAL "macos-arm64")
       set(LIVEKIT_SDK_SHA256
-        "39b0786e9ea099492b9e38ba857df96006f1c8b1523b7d7c82ca6dff04149daa")
+        "be6ccf14f604260b01e4e56584de90f7f02a2194b4e9cd261122cadeb9be4417")
     elseif(_livekit_sdk_triple STREQUAL "windows-x64")
       set(LIVEKIT_SDK_SHA256
-        "0a0f26995a250ab605e7e3916b7e467a379c2d4751cf5fb2e733b707c20b5a45")
+        "a74a6b4f9049d91fb44b5f82e2bd76d5e3460e7f6b70ee68deaab402f2006a18")
     endif()
   endif()
 

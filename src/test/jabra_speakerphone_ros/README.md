@@ -5,10 +5,17 @@ Connects a USB speakerphone to the ROS graph with `foxglove_msgs/msg/RawAudio`
 Jabra Speak 510, but any duplex USB sound card should work.
 
 - **Mic → ROS:** published on `mic_topic`, at the mic's own rate and channels, in 20 ms messages.
-- **ROS → speaker:** `pcm-s16` audio on `speaker_topic` is converted to the
-  speaker's rate and channels, then played. Other formats are dropped with a warning.
+- **ROS → speaker:** any `foxglove_msgs/msg/RawAudio` (`pcm-s16`) or
+  `CompressedAudio` (`opus`) topic with a publisher is subscribed to,
+  converted to the speaker's rate and channels, and played. The subscription
+  is dropped after 5 s with no audio. Other formats are dropped with a warning.
 
 Echo cancellation is left to the speakerphone.
+
+The node never exits on device errors. The mic topic exists from startup,
+even with no device. Mic audio is published only while `mic_topic` has
+subscribers. If the device is missing, fails or is unplugged, the node logs a
+warning and tries to reopen it every 2 s.
 
 ## Run
 
@@ -25,7 +32,6 @@ The default topics match the ROS Portal agent configuration in
 | --- | --- | --- |
 | `device` | `""` | Part of the device name. Empty means the first USB device with a mic and a speaker, else the system default. |
 | `mic_topic` | `/audio/microphone` | Topic for mic audio. |
-| `speaker_topic` | `/agent/speech` | Topic to play on the speaker. |
 
 The node logs the device, channels and sample rate it picked. For the Jabra
 Speak 510 this is a 1 channel mic at 16 kHz and a 2 channel speaker at 48 kHz.
@@ -55,10 +61,10 @@ ros2 run jabra_speakerphone_ros audio_check
 | 4. Play back the recording | You hear yourself at normal speed. |
 
 If the pitch or the playback speed is wrong, the device is not using the
-sample rate it reports. The command exits with 1 if it finds no
-`speakerphone_node` within 10 s, or if it gets no mic audio. Set
-`-p seconds:=8.0` to record longer. The `speaker_topic` and `mic_topic`
-parameters must match the node's.
+sample rate it reports. The command exits with 1 if it gets no mic audio
+within 10 s (it says whether the node is missing or has no device), or if the
+node does not subscribe to `speaker_topic` within 5 s. Set `-p seconds:=8.0`
+to record longer. `mic_topic` must match the node's.
 
 The Jabra Speak 510 speaker is stereo. A mono speaker plays both tones on its only channel.
 

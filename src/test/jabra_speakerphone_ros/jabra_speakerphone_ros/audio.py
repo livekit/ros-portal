@@ -14,6 +14,8 @@
 
 """Device selection and PCM conversion, ported from the standalone speakerphone scripts."""
 
+import ctypes
+import ctypes.util
 from dataclasses import dataclass
 import logging
 import threading
@@ -125,3 +127,41 @@ def tone(channel: int, channels: int, rate: int, seconds: float = 1.0, hz: float
     out = np.zeros((len(t), channels), dtype=np.int16)
     out[:, channel] = (x * 32767).astype(np.int16)
     return out
+
+
+class OpusDecoder:
+    """Decode raw Opus packets to interleaved s16le PCM (RATE Hz, CHANNELS ch) with libopus."""
+
+    RATE = 48000
+    CHANNELS = 2
+    MAX_FRAMES = 5760  # 120 ms at 48 kHz, the longest Opus packet.
+    _lib = None
+
+    def __init__(self):
+        if OpusDecoder._lib is None:
+            path = ctypes.util.find_library('opus')
+            if not path:
+                raise RuntimeError('libopus not found (apt install libopus0)')
+            lib = ctypes.CDLL(path)
+            lib.opus_decoder_create.restype = ctypes.c_void_p
+            lib.opus_decoder_create.argtypes = [
+                ctypes.c_int32, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+            lib.opus_decode.argtypes = [
+                ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int32,
+                ctypes.POINTER(ctypes.c_int16), ctypes.c_int, ctypes.c_int]
+            lib.opus_decoder_destroy.argtypes = [ctypes.c_void_p]
+            OpusDecoder._lib = lib
+        err = ctypes.c_int()
+        self._dec = self._lib.opus_decoder_create(self.RATE, self.CHANNELS, ctypes.byref(err))
+        if err.value or not self._dec:
+            raise RuntimeError(f'opus_decoder_create failed: {err.value}')
+        self._pcm = (ctypes.c_int16 * (self.MAX_FRAMES * self.CHANNELS))()
+
+    def decode(self, packet: bytes) -> bytes:
+        """Return the PCM for one packet, or b'' if it cannot be decoded."""
+        n = self._lib.opus_decode(self._dec, packet, len(packet), self._pcm, self.MAX_FRAMES, 0)
+        return bytes(memoryview(self._pcm).cast('B')[:max(n, 0) * self.CHANNELS * 2])
+
+    def __del__(self):
+        if getattr(self, '_dec', None):
+            self._lib.opus_decoder_destroy(self._dec)

@@ -43,9 +43,9 @@ class AudioCheck(Node):
         super().__init__('speakerphone_audio_check')
         self.seconds = self.declare_parameter('seconds', 5.0).value
         speaker_topic = self.declare_parameter('speaker_topic', '/agent/speech').value
-        mic_topic = self.declare_parameter('mic_topic', '/audio/microphone').value
+        self.mic_topic = self.declare_parameter('mic_topic', '/audio/microphone').value
         self.publisher = self.create_publisher(RawAudio, speaker_topic, 10)
-        self.create_subscription(RawAudio, mic_topic, self.on_mic, 10)
+        self.create_subscription(RawAudio, self.mic_topic, self.on_mic, 10)
         self.mic_format = None  # (rate, channels) of the last mic message.
         self.recording = None  # A list of PCM chunks while recording.
 
@@ -54,7 +54,7 @@ class AudioCheck(Node):
         if self.recording is not None:
             self.recording.append(bytes(msg.data))
 
-    def play(self, samples: np.ndarray, rate: int):
+    def play(self, samples: np.ndarray, rate: int, settle: bool = True):
         """Publish int16 samples shaped (n, channels) in real time, FRAME_MS per message."""
         step = rate * FRAME_MS // 1000
         start = time.monotonic()
@@ -67,16 +67,41 @@ class AudioCheck(Node):
             msg.number_of_channels = samples.shape[1]
             msg.data = array('B', samples[i:i + step].tobytes())
             self.publisher.publish(msg)
-        time.sleep(LEAD_S + 0.2)  # Let the last messages play out.
+        if settle:
+            time.sleep(LEAD_S + 0.2)  # Let the last messages play out.
+
+    def wait_for_node(self) -> bool:
+        """
+        Wait for mic audio, then for the node to subscribe to speaker_topic.
+
+        The node only subscribes to audio topics that have publishers, so
+        silence is published until it does.
+        """
+        log = self.get_logger()
+        deadline = time.monotonic() + 10.0
+        while not self.mic_format:
+            if time.monotonic() > deadline:
+                if self.count_publishers(self.mic_topic):
+                    log.error(f'{self.mic_topic} has a publisher but sends no audio. '
+                              'Is the speakerphone plugged in? Check the node log.')
+                else:
+                    log.error(f'Nothing publishes {self.mic_topic}. '
+                              'Is speakerphone_node running (same ROS_DOMAIN_ID)?')
+                return False
+            time.sleep(0.1)
+        silence = np.zeros((TONE_RATE * FRAME_MS // 1000, 2), np.int16)
+        deadline = time.monotonic() + 5.0
+        while not self.publisher.get_subscription_count():
+            if time.monotonic() > deadline:
+                log.error('speakerphone_node did not subscribe to the speaker topic.')
+                return False
+            self.play(silence, TONE_RATE, settle=False)
+        return True
 
     def run(self) -> bool:
         log = self.get_logger()
-        deadline = time.monotonic() + 10.0
-        while not (self.mic_format and self.publisher.get_subscription_count()):
-            if time.monotonic() > deadline:
-                log.error('No speakerphone_node found on the topics. Is it running?')
-                return False
-            time.sleep(0.1)
+        if not self.wait_for_node():
+            return False
 
         for channel, side in ((0, 'left'), (1, 'right')):
             log.info(f'Playing a 440 Hz tone on the {side} channel')

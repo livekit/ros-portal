@@ -14,7 +14,7 @@
 
 import numpy as np
 
-from jabra_speakerphone_ros.audio import convert, PlaybackBuffer, tone
+from jabra_speakerphone_ros.audio import convert, OpusDecoder, PlaybackBuffer, tone
 
 
 def pcm(samples):
@@ -54,3 +54,10 @@ def test_tone_is_on_one_channel_only():
     assert right.shape == (800, 2)
     assert not right[:, 0].any()
     assert np.abs(right[:, 1]).max() > 9000
+
+
+def test_opus_decoder_decodes_silence_frame():
+    dec = OpusDecoder()
+    # A 20 ms fullband CELT silence packet.
+    pcm = dec.decode(bytes([0xF8, 0xFF, 0xFE]))
+    assert len(pcm) == 960 * OpusDecoder.CHANNELS * 2

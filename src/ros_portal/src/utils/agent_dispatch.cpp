@@ -41,8 +41,8 @@ AgentDispatchResult postAgentDispatch(const std::string& url, const std::string&
   // Function-local statics initialize once and thread-safely.
   static const CURLcode global_init = curl_global_init(CURL_GLOBAL_DEFAULT);
   AgentDispatchResult result;
-  const std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(
-      global_init == CURLE_OK ? curl_easy_init() : nullptr, &curl_easy_cleanup);
+  const std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(global_init == CURLE_OK ? curl_easy_init() : nullptr,
+                                                                 &curl_easy_cleanup);
   if (!curl) {
     result.error = "failed to initialize libcurl";
     return result;

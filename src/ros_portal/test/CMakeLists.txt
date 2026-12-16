@@ -67,7 +67,8 @@ if(UNIT_TEST_SOURCES)
 endif()
 
 if(TARGET ros_portal_unit_tests)
-  target_compile_definitions(ros_portal_unit_tests PRIVATE BUILD_TESTING=1)
+  target_compile_definitions(ros_portal_unit_tests PRIVATE BUILD_TESTING=1
+    ROS_PORTAL_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
   target_include_directories(ros_portal_unit_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/common"
     "${PROJECT_SOURCE_DIR}/src"

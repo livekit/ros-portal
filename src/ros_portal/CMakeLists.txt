@@ -115,6 +115,7 @@ if(NOT LIVEKIT_SDK_REPORTED_VERSION)
   set(LIVEKIT_SDK_REPORTED_VERSION "${LIVEKIT_SDK_VERSION}")
 endif()
 
+find_package(CURL REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 find_package(PkgConfig REQUIRED)
@@ -276,6 +277,7 @@ livekit_set_runtime_rpath(ros2_cli_lib)
 # ROS Portal library
 # ---------------------------------------------------------------------------
 ament_auto_add_library(ros_portal_lib SHARED
+  src/agent_session.cpp
   src/audio_tracks.cpp
   src/capture_source_factory.cpp
   src/connection/connection_diagnostics.cpp
@@ -291,6 +293,7 @@ ament_auto_add_library(ros_portal_lib SHARED
   src/token_loader.cpp
   src/topic_forwarder.cpp
   src/topic_forwarder_audio.cpp
+  src/utils/agent_dispatch.cpp
   src/utils/audio_pcm.cpp
   src/utils/base64.cpp
   src/utils/config_mapping.cpp
@@ -317,6 +320,7 @@ target_link_libraries(ros_portal_lib
   introspection_lib
   ros2_cli_lib
   "${LIVEKIT_CORE_TARGET}"
+  CURL::libcurl
   nlohmann_json::nlohmann_json
   OpenSSL::Crypto
   PkgConfig::TURBOJPEG

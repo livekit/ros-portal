@@ -53,6 +53,8 @@ void TopicForwarder::createAudioSubscriber(const std::string& topic_name, std::s
     if (!livekit_methods_.publish_audio_track) {
       throw std::runtime_error("audio publish callback is unavailable");
     }
+    const bool gated = options_.gated_audio_topics.count(topic_name) != 0U;
+    // Start gated topics closed and sync to the gate under the lock below.
     auto track = std::make_shared<OutboundAudioTrack>(
         topic_name, livekit_methods_.publish_audio_track, livekit_methods_.is_room_available, logger_,
         [this](OutboundAudioTrack::Failure failure) noexcept {
@@ -65,7 +67,7 @@ void TopicForwarder::createAudioSubscriber(const std::string& topic_name, std::s
               break;
           }
         },
-        topic_type);
+        topic_type, std::chrono::steady_clock::now, !gated);
     rclcpp::SubscriptionOptions options;
     options.callback_group = audio_callback_group_;
     if (!utils::isRosTopicStatisticsTopic(topic_name) &&
@@ -138,6 +140,9 @@ void TopicForwarder::createAudioSubscriber(const std::string& topic_name, std::s
           options);
     }
     const std::lock_guard<std::mutex> lock(outbound_topics_mutex_);
+    if (gated && open_audio_gates_.count(topic_name) != 0U) {
+      track->setGateOpen(true);
+    }
     outbound_audio_tracks_.emplace(topic_name, std::move(track));
     subscriptions_.emplace(topic_name,
                            OutboundSubscription{std::move(subscription), std::nullopt, std::move(info_subscription)});
@@ -361,6 +366,21 @@ void TopicForwarder::discardOutboundAudio() {
   const std::lock_guard<std::mutex> lock(outbound_topics_mutex_);
   for (const auto& [topic, track] : outbound_audio_tracks_) {
     track->discard();
+  }
+}
+
+void TopicForwarder::setAudioGateOpen(const std::string& topic, bool open) {
+  if (options_.gated_audio_topics.count(topic) == 0U) {
+    return;
+  }
+  const std::lock_guard<std::mutex> lock(outbound_topics_mutex_);
+  if (open) {
+    open_audio_gates_.insert(topic);
+  } else {
+    open_audio_gates_.erase(topic);
+  }
+  if (const auto track = outbound_audio_tracks_.find(topic); track != outbound_audio_tracks_.end()) {
+    track->second->setGateOpen(open);
   }
 }
 

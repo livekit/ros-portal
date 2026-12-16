@@ -11,3 +11,7 @@ repositories:
     type: git
     url: https://github.com/selfpatch/ros2_medkit.git
     version: e9697424c8e649a94c75678aaf26db2c00e48db2
+  livekit-wakeword-ros:
+    type: git
+    url: https://github.com/livekit/livekit-wakeword-ros.git
+    version: 9ab28d5f56455cfa78c7ab71eac6eb3c17112d58

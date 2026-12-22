@@ -14,6 +14,9 @@
 
 include_guard(GLOBAL)
 
+set(LIVEKIT_SDK_VERSION "1.13.2" CACHE STRING
+  "LiveKit C++ SDK version to download (use \"latest\" to resolve via GitHub API)")
+
 function(livekit_validate_sdk_configuration)
   if(NOT LIVEKIT_SDK_VERSION)
     message(FATAL_ERROR "LIVEKIT_SDK_VERSION must not be empty")

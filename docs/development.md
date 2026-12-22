@@ -131,8 +131,8 @@ The default build downloads LiveKit C++ `-capture` release archive.
 These bundles include GStreamer,a pattern, and clock sources.
 LiveKit Capture is not supported on Intel Macs.
 
-The release version lives in `src/ros_portal/colcon.pkg` and as the default of
-`LIVEKIT_SDK_VERSION` in `src/ros_portal/CMakeLists.txt`. `external.repos` pins the
+`src/ros_portal/cmake/ConfigureLiveKitSDK.cmake` sets the default
+`LIVEKIT_SDK_VERSION`. `src/ros_portal/colcon.pkg` mirrors it, and `external.repos` pins the
 same release commit for optional source builds. CI checks that all three agree
 and builds, tests, and packages against the release capture artifacts.
 

@@ -89,8 +89,6 @@ endif()
 #       -DLIVEKIT_SDK_SOURCE_DIR=/path/to/client-sdk-cpp
 #
 # ---------------------------------------------------------------------------
-set(LIVEKIT_SDK_VERSION "1.13.2" CACHE STRING
-  "LiveKit C++ SDK version to download (use \"latest\" to resolve via GitHub API)")
 include(ConfigureLiveKitSDK)
 livekit_configure_sdk(
   SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../externals/client-sdk-cpp"

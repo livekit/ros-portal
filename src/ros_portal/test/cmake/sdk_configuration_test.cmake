@@ -17,7 +17,6 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/../../cmake")
 include(ConfigureLiveKitSDK)
 include(LiveKitSDK)
 unset(ENV{LIVEKIT_BUILD_SDK_FROM_SOURCE})
-set(LIVEKIT_SDK_VERSION "1.13.2")
 
 # Simulate each supported target with a cached capture bundle. No network or SDK
 # checkout is needed, so the test also verifies that release builds are default.
@@ -42,7 +41,7 @@ function(check_target os processor triple digest extension)
     message(FATAL_ERROR "Incorrect capture bundle root: ${LIVEKIT_SDK_INSTALL_ROOT}")
   endif()
   if(NOT LIVEKIT_SDK_URL_USED STREQUAL
-      "https://github.com/livekit/client-sdk-cpp/releases/download/v1.13.2/${bundle}.${extension}")
+      "https://github.com/livekit/client-sdk-cpp/releases/download/v${LIVEKIT_SDK_VERSION}/${bundle}.${extension}")
     message(FATAL_ERROR "Incorrect capture asset URL: ${LIVEKIT_SDK_URL_USED}")
   endif()
   # Check the built-in checksum separately because it is local to configure_sdk.
@@ -84,6 +83,21 @@ if(TARGET_CASE)
     livekit_sdk_setup(VERSION 1.13.0 SDK_DIR "${TEST_ROOT}/intel" NO_DOWNLOAD)
   endif()
   return()
+endif()
+
+# Check the colcon override against the default used by standalone CMake builds.
+file(READ "${CMAKE_CURRENT_LIST_DIR}/../../colcon.pkg" colcon_pkg)
+string(JSON args_count LENGTH "${colcon_pkg}" cmake-args)
+math(EXPR last_arg "${args_count} - 1")
+foreach(index RANGE ${last_arg})
+  string(JSON arg GET "${colcon_pkg}" cmake-args ${index})
+  if(arg MATCHES "^-DLIVEKIT_SDK_VERSION=(.*)$")
+    set(colcon_version "${CMAKE_MATCH_1}")
+  endif()
+endforeach()
+if(NOT colcon_version STREQUAL LIVEKIT_SDK_VERSION)
+  message(FATAL_ERROR
+    "colcon.pkg pins LiveKit SDK '${colcon_version}', expected '${LIVEKIT_SDK_VERSION}'")
 endif()
 
 file(REMOVE_RECURSE "${TEST_ROOT}")

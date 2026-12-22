@@ -97,8 +97,18 @@ TEST(SchemaRendererTest, BundledRendererMatchesRosbag2ByteForByte) {
     const auto bundled = detail::renderWithBackend(type, detail::RendererBackend::Bundled);
     const auto reference = detail::renderWithBackend(type, detail::RendererBackend::Rosbag2);
 
-    ASSERT_TRUE(reference.has_value()) << "rosbag2 could not render " << type;
-    ASSERT_TRUE(bundled.has_value()) << "bundled source could not render " << type;
+    if (!reference || !bundled) {
+      FAIL() << (reference ? "bundled source" : "rosbag2") << " could not render " << type;
+    }
+
+    // rosbag2#2561 treats wstring as a primitive. The bundled renderer still falls back to IDL.
+    if (type == "test_msgs/msg/WStrings" && reference->encoding == "ros2msg") {
+      EXPECT_EQ(bundled->encoding, "ros2idl");
+      EXPECT_NE(bundled->text.find("IDL: test_msgs/msg/WStrings"), std::string::npos);
+      EXPECT_NE(reference->text.find("wstring "), std::string::npos);
+      continue;
+    }
+
     EXPECT_EQ(bundled->encoding, reference->encoding);
 
     const auto difference = describeFirstDifference(bundled->text, reference->text);

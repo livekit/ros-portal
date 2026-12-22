@@ -30,7 +30,7 @@ jobs:
           ' external.repos)"
           version="$(sed -nE \
             's/^set\(LIVEKIT_SDK_VERSION "([^"]+)".*/\1/p' \
-            src/ros_portal/CMakeLists.txt)"
+            src/ros_portal/cmake/ConfigureLiveKitSDK.cmake)"
           colcon_version="$(sed -nE \
             's/.*-DLIVEKIT_SDK_VERSION=([^"]+)".*/\1/p' \
             src/ros_portal/colcon.pkg)"

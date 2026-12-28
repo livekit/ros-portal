@@ -44,6 +44,10 @@ jobs:
   validate:
     name: Release Validation
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # Lets the job log in to Docker Hub with OIDC.
+      id-token: write
     environment: docker-hub
     outputs:
       tag: ${{ steps.version.outputs.tag }}
@@ -52,10 +56,13 @@ jobs:
       update_distro_tags: ${{ steps.version.outputs.update_distro_tags }}
     steps:
       - name: Log in to Docker Hub
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        env:
+          # Logs in through the ros-portal Docker Hub OIDC connection; no stored token.
+          # The connection ID is kept in a repo secret.
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ secrets.DOCKERHUB_OIDC_CONNECTION_ID }}
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_ACCESS_TOKEN }}
+          username: livekit
 
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -276,6 +283,10 @@ jobs:
       - ci-matrix
     if: needs.validate.outputs.publish_docker == 'true'
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      # Lets the job log in to Docker Hub with OIDC.
+      id-token: write
     environment: docker-hub
     strategy:
       fail-fast: false
@@ -283,10 +294,13 @@ jobs:
 
     steps:
       - name: Log in to Docker Hub
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        env:
+          # Logs in through the ros-portal Docker Hub OIDC connection; no stored token.
+          # The connection ID is kept in a repo secret.
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ secrets.DOCKERHUB_OIDC_CONNECTION_ID }}
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_ACCESS_TOKEN }}
+          username: livekit
 
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -365,16 +379,23 @@ jobs:
       - build-platform-images
     if: needs.validate.outputs.publish_docker == 'true'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # Lets the job log in to Docker Hub with OIDC.
+      id-token: write
     environment: docker-hub
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.ros-build-matrix.outputs.distros) }}
     steps:
       - name: Log in to Docker Hub
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        env:
+          # Logs in through the ros-portal Docker Hub OIDC connection; no stored token.
+          # The connection ID is kept in a repo secret.
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ secrets.DOCKERHUB_OIDC_CONNECTION_ID }}
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_ACCESS_TOKEN }}
+          username: livekit
 
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -450,16 +471,23 @@ jobs:
       - publish-versioned-images
     if: needs.validate.outputs.update_distro_tags == 'true'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # Lets the job log in to Docker Hub with OIDC.
+      id-token: write
     environment: docker-hub
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.ros-build-matrix.outputs.distros) }}
     steps:
       - name: Log in to Docker Hub
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        env:
+          # Logs in through the ros-portal Docker Hub OIDC connection; no stored token.
+          # The connection ID is kept in a repo secret.
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ secrets.DOCKERHUB_OIDC_CONNECTION_ID }}
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_ACCESS_TOKEN }}
+          username: livekit
 
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
